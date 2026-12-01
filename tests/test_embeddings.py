@@ -356,6 +356,23 @@ class TestEmbedNodes:
         assert "dimension 7" in str(info.value)
         assert all(dim == 7 for _, dim, _ in emb.load_vectors(db_path, "m1").values())
 
+    def test_status_and_visible_to_select_nodes(self, db_path, fake):
+        api.add_node("secret", "cache secret", access_tags=["restricted"], db_path=db_path)
+        api.retract_node("disk-io", db_path=db_path)
+        result = api.embed_nodes(model="m1", status="IN", visible_to=[], embedder=fake, db_path=db_path)
+        assert sorted(emb.load_vectors(db_path, "m1")) == ["cache-flush", "parser-strict"]
+        assert result["total"] == 2
+        assert "cache secret" not in fake.embedded
+        assert "Disk writes are batched by the network layer." not in fake.embedded
+        result = api.embed_nodes(model="m1", status="OUT", embedder=fake, db_path=db_path)
+        assert result["embedded"] == 1
+        # nodes left out of a run keep their vectors
+        assert sorted(emb.load_vectors(db_path, "m1")) == ["cache-flush", "disk-io", "parser-strict"]
+
+    def test_status_refuses_other_values(self, db_path, fake):
+        with pytest.raises(ValueError):
+            api.embed_nodes(model="m1", status="STALE", embedder=fake, db_path=db_path)
+
     def test_vectors_survive_network_save(self, db_path, fake):
         api.embed_nodes(model="m1", embedder=fake, db_path=db_path)
         api.add_node("new-node", "A memory node.", db_path=db_path)
@@ -597,6 +614,18 @@ class TestCli:
         out, _, _ = run_cli("similar", "cache", "--model", "m1", "--url", "http://localhost:9",
                             "--format", "names-only", "--show-out", db_path=db_path)
         assert out.splitlines()[0] == "cache-flush"
+
+    def test_embed_status_and_visible_to_flags(self, db_path, patched, fake):
+        api.add_node("secret", "cache secret", access_tags=["restricted"], db_path=db_path)
+        api.retract_node("disk-io", db_path=db_path)
+        out, err, code = run_cli("embed", "--url", "http://localhost:9", "--model", "m1",
+                                 "--status", "IN", "--visible-to", "public", db_path=db_path)
+        assert code == 0
+        assert "Embedded 2 node(s)" in out
+        assert sorted(emb.load_vectors(db_path, "m1")) == ["cache-flush", "parser-strict"]
+        out, err, code = run_cli("embed", "--url", "http://localhost:9", "--model", "m1",
+                                 "--status", "all", db_path=db_path)
+        assert "Embedded 2 node(s), 2 already current" in out
 
     def test_dimension_change_cli(self, db_path, monkeypatch):
         faithful = FakeEmbedder()
