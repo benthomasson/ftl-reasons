@@ -3386,6 +3386,9 @@ def similar(
     if len(vectors) != 1 or not vectors[0]:
         raise emb.EmbeddingError("embedder returned no vector for the query")
     query_vector = emb.normalize(vectors[0])
+    stored_dim = emb.stored_dimension(db_path, model)
+    if stored_dim is not None and len(query_vector) != stored_dim:
+        raise emb.dimension_error(model, len(query_vector), stored_dim, what="a query vector")
 
     embedded = 0
     if embed_missing:

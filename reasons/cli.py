@@ -1362,9 +1362,9 @@ def cmd_embed(args):
         verdict = "PASS" if check["passed"] else "FAIL"
         print(f"{verdict}: lowest {check['min']:.6f}, threshold {check['threshold']}")
         if not check["passed"]:
-            print("The server alters the items of multi-input requests (as llama.cpp does with more "
-                  "than one slot). Use --batch-size 1, or run the server with a single slot "
-                  "(llama.cpp: --parallel 1).", file=sys.stderr)
+            print("The server alters the items of multi-input requests (seen with a llama.cpp "
+                  "server run with more than one slot). Use --batch-size 1, or run the server "
+                  "with a single slot (llama.cpp: --parallel 1).", file=sys.stderr)
             sys.exit(1)
         return
     try:
