@@ -2957,6 +2957,41 @@ def review_link(node_id: str, index: int | None = None,
         return {"node_id": node_id, "index": index, "restamped": restamped}
 
 
+def _read_export_nodes(path: Path) -> dict:
+    """Read and check the "nodes" of a JSON export before anything is written.
+
+    Raises ValueError("not a reasons export: ...") on any shape the carry
+    could not read.
+    """
+    def bad(why):
+        return ValueError(f"not a reasons export: {path}: {why}")
+
+    try:
+        data = json.loads(path.read_text())
+    except (ValueError, UnicodeDecodeError) as e:
+        raise bad(f"invalid JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise bad("top level is not an object")
+    nodes = data.get("nodes", {})
+    if not isinstance(nodes, dict):
+        raise bad('"nodes" is not an object')
+    for nid, nd in nodes.items():
+        if not isinstance(nd, dict):
+            raise bad(f"node {nid!r} is not an object")
+        justs = nd.get("justifications") or []
+        if not isinstance(justs, list):
+            raise bad(f"justifications of {nid!r} are not a list")
+        for j in justs:
+            if not isinstance(j, dict):
+                raise bad(f"a justification of {nid!r} is not an object")
+            for key in ("antecedents", "outlist"):
+                if not isinstance(j.get(key) or [], list):
+                    raise bad(f"{key} of a justification of {nid!r} is not a list")
+            if not isinstance(j.get("link_hashes") or {}, dict):
+                raise bad(f"link_hashes of a justification of {nid!r} is not an object")
+    return nodes
+
+
 def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None) -> dict:
     """Take missing link fingerprints from current text (old stores).
 
@@ -2975,7 +3010,7 @@ def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None) -> di
         path = Path(from_export)
         if not path.exists():
             raise FileNotFoundError(f"File not found: {from_export}")
-        old_nodes = json.loads(path.read_text()).get("nodes", {})
+        old_nodes = _read_export_nodes(path)
     with _with_network(db_path, write=True) as net:
         result = {}
         if old_nodes is not None:
