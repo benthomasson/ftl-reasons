@@ -2988,6 +2988,27 @@ def compact(budget: int = 500, truncate: bool = True, visible_to: list[str] | No
         return _compact(net, budget=budget, truncate=truncate)
 
 
+def _id_match_rank(node_id: str, query: str) -> int | None:
+    """How closely a query names a node id: 0 the id itself, 1 the id
+    ignoring case, 2 a run of the id's hyphen- or colon-separated parts
+    ignoring case (``d4`` or ``reg-d4`` for ``ns:reg-d4-detail``); None
+    otherwise."""
+    q = query.strip()
+    if not q:
+        return None
+    if node_id == q:
+        return 0
+    if node_id.lower() == q.lower():
+        return 1
+    parts = re.split(r'[-:]', node_id.lower())
+    q_parts = re.split(r'[-:]', q.lower())
+    width = len(q_parts)
+    for i in range(len(parts) - width + 1):
+        if parts[i:i + width] == q_parts:
+            return 2
+    return None
+
+
 def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAULT_DB,
            include_out: bool = False,
            format: str = "full",
@@ -2995,6 +3016,10 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
     """Simple all-terms search over the full belief block — ID, text, source,
     dependencies, and metadata. Matches the same search corpus and output
     format as lookup_beliefs on a flat beliefs.md file.
+
+    Nodes whose id the query names (the id itself, the id ignoring case,
+    then a run of its hyphen-separated parts, as ``d4`` names ``reg-d4``)
+    come first; the other matches follow in id order.
 
     Args:
         query: search terms (all must appear, case-insensitive)
@@ -3040,6 +3065,13 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
             return [node for node, block in blocks
                     if all(t in block for t in terms)]
 
+        named = sorted(
+            ((rank, node.id, node) for node, _ in blocks
+             if (rank := _id_match_rank(node.id, query)) is not None),
+            key=lambda item: item[:2],
+        )
+        named_nodes = [node for _, _, node in named]
+
         matches = _match(query_terms)
 
         # Progressive relaxation: drop terms until we find results
@@ -3057,6 +3089,9 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
                         break
                 if matches or budget < 0:
                     break
+
+        named_ids = {node.id for node in named_nodes}
+        matches = named_nodes + [node for node in matches if node.id not in named_ids]
 
         if not matches:
             return f"No beliefs found matching '{query}'"
