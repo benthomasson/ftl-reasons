@@ -125,6 +125,9 @@ class Network:
 
         self.nodes[id] = node
 
+        for j in node.justifications:
+            self._stamp_links(j)
+
         # Compute Merkle hashes
         if not node.text_hash:
             from .merkle import compute_text_hash, compute_content_hash
@@ -471,6 +474,8 @@ class Network:
                 target_node.justifications.append(
                     Justification(type="SL", antecedents=[], outlist=[new_id])
                 )
+            for j in target_node.justifications:
+                self._stamp_links(j)
 
             self.nodes[new_id].dependents.add(target_id)
 
@@ -509,6 +514,7 @@ class Network:
                 self.nodes[out_id].dependents.add(node_id)
 
         node.justifications.append(justification)
+        self._stamp_links(justification)
 
         if not justification.content_hash:
             from .merkle import compute_content_hash
@@ -587,6 +593,8 @@ class Network:
             target.justifications.append(
                 Justification(type="SL", antecedents=[], outlist=[challenge_id])
             )
+        for j in target.justifications:
+            self._stamp_links(j)
 
         # Register challenge node as affecting target
         challenge_node.dependents.add(target_id)
@@ -814,6 +822,120 @@ class Network:
             "truth_value": node.truth_value,
         }
 
+    def _stamp_links(self, j: Justification, overwrite: bool = False) -> list[str]:
+        """Record the text fingerprint of each antecedent and outlist node.
+
+        The single place where link fingerprints are taken. Without
+        overwrite only missing entries are filled, so stamping never
+        clears a suspect link; review_links() passes overwrite=True.
+        Ids not in the network are skipped. Returns the ids written.
+        """
+        from .merkle import compute_text_hash
+        written = []
+        for link_id in dict.fromkeys(list(j.antecedents) + list(j.outlist)):
+            if link_id not in self.nodes:
+                continue
+            if overwrite or link_id not in j.link_hashes:
+                new = compute_text_hash(self.nodes[link_id].text)
+                if j.link_hashes.get(link_id) != new:
+                    written.append(link_id)
+                j.link_hashes[link_id] = new
+        return written
+
+    def _suspect_in(self, j: Justification) -> list[tuple[str, str, str, str]]:
+        """Links of one justification whose node text changed since stamping.
+
+        The single place where fingerprints are compared. Returns
+        (link_id, role, old_hash, new_hash) in antecedent-then-outlist
+        order; links without a stored fingerprint are not suspect.
+        """
+        from .merkle import compute_text_hash
+        found = []
+        seen = set()
+        for role, ids in (("antecedent", j.antecedents), ("outlist", j.outlist)):
+            for link_id in ids:
+                if link_id in seen:
+                    continue
+                seen.add(link_id)
+                old = j.link_hashes.get(link_id)
+                if not old or link_id not in self.nodes:
+                    continue
+                new = compute_text_hash(self.nodes[link_id].text)
+                if new != old:
+                    found.append((link_id, role, old, new))
+        return found
+
+    def suspect_links(self) -> list[dict]:
+        """List links whose antecedent or outlist text changed since written.
+
+        Sorted by node id, then justification index, then link position.
+        Changes no truth value.
+        """
+        result = []
+        for nid in sorted(self.nodes):
+            for idx, j in enumerate(self.nodes[nid].justifications):
+                for link_id, role, old, new in self._suspect_in(j):
+                    result.append({
+                        "node_id": nid,
+                        "index": idx,
+                        "link_id": link_id,
+                        "role": role,
+                        "old_hash": old,
+                        "new_hash": new,
+                    })
+        return result
+
+    def unstamped_links(self) -> int:
+        """Count links to existing nodes that carry no fingerprint."""
+        count = 0
+        for node in self.nodes.values():
+            for j in node.justifications:
+                for link_id in set(j.antecedents) | set(j.outlist):
+                    if link_id in self.nodes and link_id not in j.link_hashes:
+                        count += 1
+        return count
+
+    def stamp_links(self, node_ids=None) -> int:
+        """Fill missing fingerprints from current text; never overwrite.
+
+        With node_ids, only those nodes' justifications. Returns the
+        number of links stamped.
+        """
+        ids = self.nodes if node_ids is None else [n for n in node_ids if n in self.nodes]
+        count = 0
+        for nid in ids:
+            for j in self.nodes[nid].justifications:
+                count += len(self._stamp_links(j))
+        return count
+
+    def review_links(self, node_id: str, index: int | None = None) -> list[str]:
+        """Re-stamp a node's justification links after a person re-read them.
+
+        index selects one justification; None reviews all. Returns the ids
+        whose fingerprint changed (the links that were suspect or missing).
+        Changes no truth value.
+        """
+        if node_id not in self.nodes:
+            raise KeyError(f"Node '{node_id}' not found")
+        node = self.nodes[node_id]
+        if index is None:
+            targets = list(node.justifications)
+        else:
+            if index < 0 or index >= len(node.justifications):
+                raise IndexError(
+                    f"Justification index {index} out of range "
+                    f"(node has {len(node.justifications)})"
+                )
+            targets = [node.justifications[index]]
+        restamped = []
+        for j in targets:
+            for link_id in self._stamp_links(j, overwrite=True):
+                if link_id not in restamped:
+                    restamped.append(link_id)
+        self._log("review-link", node_id,
+                  ",".join(restamped) if restamped else "unchanged")
+        return restamped
+
     def explain(self, node_id: str, _visited: set | None = None,
                 _path: set | None = None) -> list[dict]:
         """Trace why a node is IN or OUT.
@@ -870,6 +992,9 @@ class Network:
                 }
                 if j.outlist:
                     step["outlist"] = list(j.outlist)
+                suspect = [s[0] for s in self._suspect_in(j)]
+                if suspect:
+                    step["suspect"] = suspect
                 steps.append(step)
                 for ant_id in j.antecedents:
                     steps.extend(self.explain(ant_id, _visited, _path))
@@ -893,6 +1018,9 @@ class Network:
                 }
                 if violated_outlist:
                     step["violated_outlist"] = violated_outlist
+                suspect = [s[0] for s in self._suspect_in(j)]
+                if suspect:
+                    step["suspect"] = suspect
                 steps.append(step)
 
         return steps
