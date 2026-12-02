@@ -37,6 +37,9 @@ def _warn_unsettled(result):
     for names in result.get("unsettled", []):
         print(f"  Warning: no consistent value for {', '.join(names)} "
               f"(a cycle through an outlist); left OUT")
+    for names in result.get("undecided", []):
+        print(f"  Warning: search stopped before a labelling was found for "
+              f"{', '.join(names)}; left OUT")
 
 
 def _warn_multi_premise(premise_count, any_mode):

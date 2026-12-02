@@ -24,8 +24,14 @@ class Network:
         self.log: list[dict] = []  # propagation audit trail
         self.meta: dict[str, str] = {}  # schema_version, project_name, etc.
         # Nodes left without a consistent value by the last operation, one list
-        # per strongly connected component (see _label_component).
+        # per strongly connected component (see _label_component): unsettled,
+        # where no labelling exists; undecided, where the search for one
+        # stopped at SEARCH_BOUND.
         self.unsettled: list[list[str]] = []
+        self.undecided: list[list[str]] = []
+        # Values the work-list reached before it handed over to _relabel; the
+        # search tries them first.
+        self._reached: dict[str, str] = {}
         # Ids referenced by some justification before a node of that id exists,
         # mapped to the nodes that reference them; built on first use.
         self._pending_refs: dict[str, set[str]] | None = None
@@ -109,7 +115,7 @@ class Network:
         """
         if id in self.nodes:
             raise ValueError(f"Node '{id}' already exists")
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
         pending = self._pending_references()
 
         if not created_at:
@@ -189,7 +195,7 @@ class Network:
             raise KeyError(f"Node '{node_id}' not found")
 
         node = self.nodes[node_id]
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         old_value = node.truth_value
         node.metadata["_retracted"] = True
@@ -215,7 +221,7 @@ class Network:
             raise KeyError(f"Node '{node_id}' not found")
 
         node = self.nodes[node_id]
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if node.metadata.pop("_retracted", None):
             node.retracted_at = ""
@@ -418,7 +424,7 @@ class Network:
         for nid in node_ids:
             if nid not in self.nodes:
                 raise KeyError(f"Node '{nid}' not found")
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
 
         slug = "-".join(sorted(node_ids))
         nogood_id = f"nogood-{slug}"
@@ -477,7 +483,7 @@ class Network:
             raise KeyError(f"Node '{new_id}' not found")
         if old_id == new_id:
             raise ValueError(f"Node '{old_id}' cannot supersede itself")
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
 
         targets = [old_id]
         if transitive:
@@ -538,7 +544,7 @@ class Network:
         if node_id not in self.nodes:
             raise KeyError(f"Node '{node_id}' not found")
         self._refuse_own_outlist(node_id, justification)
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
 
         node = self.nodes[node_id]
         old_value = node.truth_value
@@ -612,7 +618,7 @@ class Network:
 
         if challenge_id in self.nodes:
             raise ValueError(f"Challenge node '{challenge_id}' already exists")
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
 
         # Create the challenge node (premise — IN by default)
         challenge_node = Node(
@@ -718,7 +724,7 @@ class Network:
 
         node = self.nodes[node_id]
         old_count = len(node.justifications)
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
 
         # Remove this node from the dependents set of its antecedents/outlist
         for j in node.justifications:
@@ -776,7 +782,7 @@ class Network:
                 f"use 'convert-to-premise' or 'retract' instead"
             )
 
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
         old_value = node.truth_value
         removed = node.justifications.pop(index)
 
@@ -1009,6 +1015,8 @@ class Network:
     def _with_unsettled(self, result: dict) -> dict:
         if self.unsettled:
             result["unsettled"] = [list(c) for c in self.unsettled]
+        if self.undecided:
+            result["undecided"] = [list(c) for c in self.undecided]
         return result
 
     def _pending_references(self) -> dict[str, set[str]]:
@@ -1039,10 +1047,14 @@ class Network:
         pass_initial: dict[str, str] = {}
         if relabel or self.nodes[changed_id].metadata.get("_unsettled") or \
                 not self._reevaluate(changed_id, pass_initial):
+            self._reached = {nid: self.nodes[nid].truth_value for nid in pass_initial}
             for nid, value in pass_initial.items():
                 self.nodes[nid].truth_value = value
             pass_initial.clear()
-            self._relabel([changed_id], pass_initial)
+            try:
+                self._relabel([changed_id], pass_initial)
+            finally:
+                self._reached = {}
         changed = []
         for nid, value in pass_initial.items():
             if initial is not None:
@@ -1265,8 +1277,9 @@ class Network:
         through_outlist = any(
             o in inside for v in variables
             for j in self.nodes[v].justifications for o in j.outlist)
+        stopped = False
         if through_outlist:
-            solution = self._solve_component(variables, refs)
+            solution, stopped = self._solve_component(variables, refs)
         else:
             solution = self._settle_antecedent_cycle(variables, inside)
         if solution is None:
@@ -1276,10 +1289,16 @@ class Network:
                 self.nodes[v].metadata["_unsettled"] = True
                 self._unsettled_marks().add(v)
             names = sorted(variables)
-            self.unsettled.append(names)
-            self._log("warn", names[0],
-                      f"no consistent value for {', '.join(names)} (a cycle through an "
-                      f"outlist); left OUT")
+            if stopped:
+                self.undecided.append(names)
+                self._log("warn", names[0],
+                          f"search stopped after {self.SEARCH_BOUND} checks before a labelling "
+                          f"was found for {', '.join(names)}; left OUT")
+            else:
+                self.unsettled.append(names)
+                self._log("warn", names[0],
+                          f"no consistent value for {', '.join(names)} (a cycle through an "
+                          f"outlist); left OUT")
             return
         for v in variables:
             set_value(v, solution[v])
@@ -1307,23 +1326,90 @@ class Network:
             self.nodes[v].truth_value = present[v]
         return solution
 
-    def _solve_component(self, variables: list[str], refs: dict[str, set[str]]) -> dict[str, str] | None:
-        """A consistent labelling of a component with an outlist edge, or
-        None. Depth-first over the nodes in order of id, each node's present
-        value tried first; a node is checked as soon as it and everything it
-        refers to inside the component have a value. The values in the
+    def _solve_component(self, variables: list[str],
+                         refs: dict[str, set[str]]) -> tuple[dict[str, str] | None, bool]:
+        """A consistent labelling of a component with an outlist edge, and
+        whether the search stopped at SEARCH_BOUND checks before deciding.
+
+        Tried in turn, each check of a node counting against the bound:
+        - the present values (the values before the operation);
+        - the values the work-list reached before it handed over, if any;
+        - re-evaluation inside the component from the present values, one
+          node at a time, as long as the bound allows;
+        - a depth-first search over the nodes, those with the most
+          dependents inside the component first (then by id), each node's
+          present value tried first. A node's own check runs as soon as it
+          and everything it refers to inside the component have a value, so
+          a node that many others rest on, assigned early, lets their checks
+          cut a wrong partial assignment at once.
+        None with stopped False means no labelling exists. The values in the
         network are restored before returning.
         """
-        order = sorted(variables)
+        nodes = self.nodes
+        present = {v: nodes[v].truth_value for v in variables}
+        budget = [self.SEARCH_BOUND]
+
+        def consistent(names) -> bool:
+            for w in names:
+                budget[0] -= 1
+                if self._compute_truth(nodes[w]) != nodes[w].truth_value:
+                    return False
+            return True
+
+        def restore() -> None:
+            for v in variables:
+                nodes[v].truth_value = present[v]
+
+        candidates = [present]
+        reached = {v: self._reached.get(v, present[v]) for v in variables}
+        if reached != present:
+            candidates.append(reached)
+        for candidate in candidates:
+            for v in variables:
+                nodes[v].truth_value = candidate[v]
+            if consistent(variables):
+                restore()
+                return candidate, False
+            if budget[0] < 0:
+                restore()
+                return None, True
+
+        restore()
+        dependents_inside = {v: 0 for v in variables}
+        for v in variables:
+            for r in refs[v]:
+                dependents_inside[r] += 1
+        queue = deque(variables)
+        queued = set(variables)
+        # Re-evaluation is a cheap first attempt, not the search: it gets a
+        # few evaluations per node, so that an odd cycle, on which it never
+        # settles, leaves the bound to the search.
+        steps = 4 * len(variables) + 16
+        while queue and steps > 0:
+            v = queue.popleft()
+            queued.discard(v)
+            steps -= 1
+            budget[0] -= 1
+            value = self._compute_truth(nodes[v])
+            if value != nodes[v].truth_value:
+                nodes[v].truth_value = value
+                for d in nodes[v].dependents:
+                    if d in present and d not in queued:
+                        queued.add(d)
+                        queue.append(d)
+        if not queue and consistent(variables):
+            solution = {v: nodes[v].truth_value for v in variables}
+            restore()
+            return solution, False
+        restore()
+
+        order = sorted(variables, key=lambda v: (-dependents_inside[v], v))
         position = {v: i for i, v in enumerate(order)}
         check_at: list[list[str]] = [[] for _ in order]
         for v in order:
             check_at[max([position[v]] + [position[r] for r in refs[v]])].append(v)
-        present = {v: self.nodes[v].truth_value for v in order}
         flip = {"IN": "OUT", "OUT": "IN"}
         tried = [0] * len(order)  # 0: present value next, 1: the other, 2: both done
-        budget = self.SEARCH_BOUND
-        solution = None
         i = 0
         while 0 <= i < len(order):
             if tried[i] == 2:
@@ -1333,20 +1419,16 @@ class Network:
                     tried[i] += 1
                 continue
             v = order[i]
-            self.nodes[v].truth_value = present[v] if tried[i] == 0 else flip[present[v]]
-            budget -= len(check_at[i])
-            if budget < 0:
-                break
-            if all(self._compute_truth(self.nodes[w]) == self.nodes[w].truth_value
-                   for w in check_at[i]):
+            nodes[v].truth_value = present[v] if tried[i] == 0 else flip[present[v]]
+            if consistent(check_at[i]):
                 i += 1
             else:
                 tried[i] += 1
-        if i == len(order):
-            solution = {v: self.nodes[v].truth_value for v in order}
-        for v in order:
-            self.nodes[v].truth_value = present[v]
-        return solution
+            if budget[0] < 0:
+                break
+        solution = {v: nodes[v].truth_value for v in order} if i == len(order) else None
+        restore()
+        return solution, solution is None and budget[0] < 0
 
     def _evaluate(self, node: Node) -> str:
         """The value the definition gives a node after an edit of it.
