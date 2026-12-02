@@ -180,7 +180,7 @@ reasons list --challenged
 | `reasons search QUERY` | Search nodes by text or ID (case-insensitive); OUT nodes are left out unless `--show-out`, and stderr says how many matched |
 | `reasons embed` | Compute embedding vectors for nodes with none or a changed text (`--url`, `--model`, `--force`, `--check`, `--status`, `--visible-to`) |
 | `reasons similar QUERY` | List nodes nearest in meaning to a query, with scores (`--top N`, `--show-out`, `--format`) |
-| `reasons lookup QUERY` | Keyword lookup; nodes whose ID the query names (the ID, or hyphen-separated parts of it) come first; OUT nodes as for `search` |
+| `reasons lookup QUERY` | Keyword lookup; nodes whose ID the query names (the ID, or a run of its hyphen- or colon-separated parts) come first; OUT nodes as for `search` |
 | `reasons list` | List with filters (`--status`, `--premises`, `--has-dependents`, `--challenged`) |
 | `reasons import-beliefs FILE` | Import a beliefs.md registry (auto-detects nogoods.md) |
 | `reasons export` | Export network as JSON |
