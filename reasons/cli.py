@@ -3956,7 +3956,9 @@ def main():
                     "longer writes. It never removes a file it did not create, a "
                     "page edited since it was written, or anything outside DIR; a "
                     "build that finds no beliefs removes nothing. A file of yours "
-                    "at a page's name is overwritten, reported, and not recorded.")
+                    "at a page's name is overwritten, reported, and not recorded; "
+                    "a file that already holds the same bytes the build writes "
+                    "there counts as the tool's output.")
     p.add_argument("-o", "--output", default="wiki", metavar="DIR",
                    help="Output directory (default: wiki)")
     p.add_argument("-m", "--model", default=None,
