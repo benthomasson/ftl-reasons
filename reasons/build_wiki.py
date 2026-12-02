@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 
 _TOPIC_STOP_WORDS = {
@@ -252,7 +253,11 @@ def _sha256(data: bytes) -> str:
 
 
 def _read_manifest(output_dir):
-    """The {file name: sha256} an earlier build recorded, or {} if none is readable."""
+    """The {file name: set of sha256} an earlier build recorded; {} if none is readable.
+
+    A name normally has one hash; while a build runs it may have two
+    (the content before and after this build), see write_pages.
+    """
     try:
         with open(os.path.join(output_dir, MANIFEST_NAME)) as f:
             files = json.load(f).get("files", {})
@@ -260,76 +265,146 @@ def _read_manifest(output_dir):
         return {}
     if not isinstance(files, dict):
         return {}
-    return {k: v for k, v in files.items()
-            if isinstance(k, str) and isinstance(v, str)}
+    result = {}
+    for name, value in files.items():
+        hashes = [value] if isinstance(value, str) else value
+        if isinstance(name, str) and isinstance(hashes, list):
+            kept = {h for h in hashes if isinstance(h, str)}
+            if kept:
+                result[name] = kept
+    return result
 
 
-def _owned_page_path(output_dir, name):
-    """Path of a manifest entry if it names a regular .md file directly in output_dir.
+def _write_manifest(output_dir, files):
+    """Replace the manifest atomically with {file name: set of sha256}.
 
-    Returns None for anything else: absolute paths, subdirectories,
-    "..", symlinks, non-markdown names and the manifest itself.
+    The temporary file is created anew (O_EXCL), so a file or symlink a
+    user left under a similar name is never written through.
     """
-    if not name.endswith(".md") or os.path.basename(name) != name:
+    manifest = {
+        "about": "Files written by 'reasons build-wiki'; the next build "
+                 "removes those it no longer writes.",
+        "files": {name: (next(iter(h)) if len(h) == 1 else sorted(h))
+                  for name, h in sorted(files.items())},
+    }
+    fd, tmp = tempfile.mkstemp(dir=output_dir, prefix=MANIFEST_NAME + ".",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(manifest, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, os.path.join(output_dir, MANIFEST_NAME))
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _write_file(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def _file_hash(path):
+    with open(path, "rb") as f:
+        return _sha256(f.read())
+
+
+def _is_plain_file(path):
+    return not os.path.islink(path) and os.path.isfile(path)
+
+
+def _removable_path(output_dir, name, entries):
+    """Path of a manifest entry the build may remove, or None.
+
+    The name must be an entry of output_dir exactly as listed (so a bare
+    name, in the case the file system holds; no path, "..", or case
+    variant of another file), a regular file and not a symlink, and a
+    .md name other than the manifest.
+    """
+    if not name.endswith(".md") or name == MANIFEST_NAME:
         return None
-    if name in (".", "..", MANIFEST_NAME):
+    if name not in entries:
         return None
     path = os.path.join(output_dir, name)
-    if os.path.islink(path) or not os.path.isfile(path):
-        return None
-    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(output_dir):
+    if not _is_plain_file(path):
         return None
     return path
 
 
-def write_pages(output_dir, pages):
+def write_pages(output_dir, pages, remove_stale=True):
     """Write pages to output_dir and remove the pages of an earlier build.
 
-    pages: {file name: text}. A file is removed only when the previous
-    manifest names it, this build does not write it, it is a regular
-    .md file directly in output_dir, and its content still has the hash
-    the manifest recorded (a page edited by hand is kept). Files the
-    tool did not write and anything outside output_dir are never
-    touched. The manifest then records the files this build wrote.
+    pages: {file name: text}. The manifest records a file as the tool's
+    only when it did not exist before this build wrote it, or when the
+    previous manifest named it with the hash its content had just before
+    this build. Any other file at a page's name is overwritten (as
+    before) but not recorded, and is listed under "overwritten".
 
-    Returns {"removed": [names], "kept": [names listed but edited since]}.
+    A file is removed only when the previous manifest names it, this
+    build does not write it, it is a plain .md file listed in output_dir
+    under exactly that name, and its content still has a recorded hash
+    (a page edited by hand is kept, listed under "kept", and no longer
+    recorded). With remove_stale=False (a build that writes no topic
+    page) nothing is removed; the earlier pages stay recorded and are
+    listed under "left".
+
+    The manifest is written before any page, naming every page this
+    build will write beside the earlier ones, so an interrupted build
+    leaves no written page unrecorded; it is rewritten at the end.
+
+    Returns {"removed", "kept", "overwritten", "left"}: lists of names.
     """
     os.makedirs(output_dir, exist_ok=True)
     previous = _read_manifest(output_dir)
 
-    written = {}
+    plan = {}
+    overwritten = []
     for name, text in pages.items():
         data = text.encode("utf-8")
-        with open(os.path.join(output_dir, name), "wb") as f:
-            f.write(data)
-        written[name] = _sha256(data)
+        path = os.path.join(output_dir, name)
+        owned = not os.path.lexists(path) or (
+            name in previous and _is_plain_file(path)
+            and _file_hash(path) in previous[name])
+        plan[name] = (data, _sha256(data), owned)
+        if not owned:
+            overwritten.append(name)
 
-    removed, kept = [], []
+    interim = {name: set(hashes) for name, hashes in previous.items()}
+    for name, (_, digest, owned) in plan.items():
+        if owned:
+            interim.setdefault(name, set()).add(digest)
+        else:
+            interim.pop(name, None)
+    _write_manifest(output_dir, interim)
+
+    for name, (data, _, _) in plan.items():
+        _write_file(os.path.join(output_dir, name), data)
+
+    recorded = {name: {digest} for name, (_, digest, owned) in plan.items() if owned}
+    entries = set(os.listdir(output_dir))
+    written_lower = {name.lower() for name in plan}
+    removed, kept, left = [], [], []
     for name in sorted(previous):
-        if name in written:
+        if name in plan or name.lower() in written_lower:
             continue
-        path = _owned_page_path(output_dir, name)
+        path = _removable_path(output_dir, name, entries)
         if path is None:
             continue
-        with open(path, "rb") as f:
-            if _sha256(f.read()) != previous[name]:
-                kept.append(name)
-                continue
+        digest = _file_hash(path)
+        if digest not in previous[name]:
+            kept.append(name)
+            continue
+        if not remove_stale:
+            left.append(name)
+            recorded[name] = {digest}
+            continue
         os.remove(path)
         removed.append(name)
 
-    manifest = {
-        "about": "Files written by 'reasons build-wiki'; the next build "
-                 "removes those it no longer writes.",
-        "files": dict(sorted(written.items())),
-    }
-    tmp = os.path.join(output_dir, MANIFEST_NAME + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, os.path.join(output_dir, MANIFEST_NAME))
-
-    return {"removed": removed, "kept": kept}
+    _write_manifest(output_dir, recorded)
+    return {"removed": removed, "kept": kept,
+            "overwritten": sorted(overwritten), "left": left}
 
 
 def build_wiki(node_details, groups, output_dir, model="", timeout=300,
@@ -437,6 +512,6 @@ def build_wiki(node_details, groups, output_dir, model="", timeout=300,
                              node_details.keys())
         pages[page_file] = page_text
 
-    cleanup = write_pages(output_dir, pages)
+    cleanup = write_pages(output_dir, pages, remove_stale=bool(groups))
     return {"output_dir": output_dir, "pages": len(groups), "total_nodes": total,
             **cleanup}
