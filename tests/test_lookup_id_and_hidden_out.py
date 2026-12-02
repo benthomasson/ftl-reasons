@@ -131,3 +131,54 @@ class TestHiddenOutNote:
         hidden = []
         api.lookup("cache", db_path=mixed, out_hidden=hidden)
         assert sorted(hidden) == ["cache-out-1", "cache-out-2"]
+
+
+class TestColonSeparatedParts:
+
+    def test_namespaced_id_is_named_by_its_parts(self, tmp_path):
+        db = str(tmp_path / "ns.db")
+        api.init_db(db_path=db)
+        api.add_node("aaa-note", "reg-d4 is cited here", db_path=db)
+        api.add_node("ns:reg-d4", "The entry", db_path=db)
+        out = api.lookup("reg-d4", db_path=db, format="names-only")
+        assert out.splitlines()[0] == "ns:reg-d4"
+        out = api.lookup("ns", db_path=db, format="names-only")
+        assert out.splitlines()[0] == "ns:reg-d4"
+
+
+class TestHiddenCountMatchesShowOut:
+    """The count is the number of OUT nodes the query returns with --show-out."""
+
+    def _out_ids_with_show_out(self, db, query):
+        out = api.lookup(query, db_path=db, include_out=True, format="names-only")
+        nodes = {n["id"]: n for n in api.list_nodes(db_path=db)["nodes"]}
+        return sorted(i for i in out.splitlines()
+                      if i in nodes and nodes[i]["truth_value"] == "OUT")
+
+    @pytest.mark.parametrize("query", ["cache", "never zzz yyy", "expire restart zzz",
+                                       "cache-out-1"])
+    def test_lookup_count_equals_show_out(self, mixed, query):
+        hidden = []
+        api.lookup(query, db_path=mixed, out_hidden=hidden)
+        assert sorted(hidden) == self._out_ids_with_show_out(mixed, query)
+
+    def test_relaxed_terms_count_the_out_match(self, mixed):
+        out, err, _ = run_cli("lookup", "never zzz yyy", db_path=mixed)
+        assert "1 matching node is OUT; add --show-out" in err
+
+    @pytest.mark.parametrize("query", ["", "-", "*", "x"])
+    def test_lookup_empty_query_prints_no_count(self, mixed, query):
+        out, err, _ = run_cli("lookup", query, db_path=mixed)
+        assert err == ""
+
+    @pytest.mark.parametrize("query", ["", "-", "*"])
+    def test_search_empty_query_prints_no_count(self, mixed, query):
+        out, err, _ = run_cli("search", query, db_path=mixed)
+        assert "add --show-out" not in err
+
+    def test_search_count_equals_show_out(self, mixed):
+        hidden = []
+        api.search("cache", db_path=mixed, out_hidden=hidden)
+        shown = api.search("cache", db_path=mixed, include_out=True,
+                           format="names-only").split()
+        assert sorted(hidden) == sorted(i for i in shown if "out" in i)
