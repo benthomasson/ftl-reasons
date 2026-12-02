@@ -654,6 +654,37 @@ class TestStampFrom:
         api.stamp_links(db_path=b2, from_export=str(old))
         assert suspects(b2) == [("d", 0, "p")]
 
+    @pytest.mark.parametrize("content", [
+        "{not json",
+        "[1, 2]",
+        '{"nodes": [1]}',
+        '{"nodes": {"d": {"justifications": ["SL p"]}}}',
+        '{"nodes": {"d": "text"}}',
+        '{"nodes": {"d": {"justifications": [{"type": "SL", "antecedents": ["p"], '
+        '"link_hashes": ["x"]}]}}}',
+    ])
+    def test_malformed_export_is_one_error_line(self, tmp_path, content):
+        b2, _ = self._builds(tmp_path)
+        bad = tmp_path / "bad.json"
+        bad.write_text(content)
+        # a save would overwrite this sentinel with the current time
+        api.clear_network_cache(b2)
+        conn = sqlite3.connect(b2)
+        conn.execute("UPDATE network_meta SET value = 'sentinel' WHERE key = 'updated_at'")
+        conn.commit()
+        conn.close()
+        before = api.export_network(db_path=b2)["nodes"]
+        out, err, code = run_cli("stamp-links", "--from", str(bad), db_path=b2)
+        assert code == 1
+        assert "Traceback" not in err
+        assert len(err.strip().splitlines()) == 1
+        assert "not a reasons export" in err
+        conn = sqlite3.connect(b2)
+        stamp = conn.execute(
+            "SELECT value FROM network_meta WHERE key = 'updated_at'").fetchone()[0]
+        conn.close()
+        assert stamp == "sentinel"
+        assert api.export_network(db_path=b2)["nodes"] == before
 
 
 STAMP_FROM_SCRIPT = r"""
