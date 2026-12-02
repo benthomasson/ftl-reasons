@@ -471,6 +471,42 @@ class TestMergeCarry:
         assert suspects(db) == []
 
 
+class TestDefeaterLinks:
+
+    def test_defeat_justification_stamps_defeater(self, db):
+        small_network(db)
+        r = api.defeat_justification("d2", 0, "the inference is invalid", db_path=db)
+        assert api.check_links(db_path=db)["unstamped"] == 0
+        rewrite_text(db, r["defeater_id"], "a different objection")
+        assert suspects(db) == [("d2", 0, r["defeater_id"])]
+
+    def test_defeat_with_scope_stamps_defeater(self, db):
+        small_network(db)
+        r = api.defeat_with_scope(
+            "d2", 0,
+            scope_findings=[{"antecedent": "p2", "establishes": "X",
+                             "does_not_establish": "Y"}],
+            missing_property="Y", db_path=db)
+        assert api.check_links(db_path=db)["unstamped"] == 0
+        rewrite_text(db, r["defeater_id"], "a different scope objection")
+        assert ("d2", 0, r["defeater_id"]) in suspects(db)
+
+    def test_migrate_defeaters_stamps_defeater(self, db):
+        small_network(db)
+        api.retract_node("d2", reason="Invalid reasoning", db_path=db)
+        r = api.migrate_retract_to_defeaters(dry_run=False, db_path=db)
+        did = r["migrated"][0]["defeater_id"]
+        assert api.check_links(db_path=db)["unstamped"] == 0
+        rewrite_text(db, did, "a different reason")
+        assert suspects(db) == [("d2", 0, did)]
+
+    def test_supersede_stamps_outlist_link(self, db):
+        small_network(db)
+        r = api.supersede_with_text("p1", "Water boils at 100 C at 1 atm", db_path=db)
+        assert api.check_links(db_path=db)["unstamped"] == 0
+        rewrite_text(db, r["new_id"], "Water boils at 100 C at one atmosphere")
+        assert suspects(db) == [("p1", 0, r["new_id"])]
+
 
 DETERMINISM_SCRIPT = r"""
 import json, sys
