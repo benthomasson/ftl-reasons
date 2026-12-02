@@ -1647,12 +1647,18 @@ class TestConcurrentWriters:
     """A second connection to the same domain acts while an operation has
     read the nodes it propagates through and not yet written them."""
 
-    @staticmethod
-    def _during_write(pg_api, action):
+    # Both connections give up a lock wait after this long, so a test that
+    # fails on a lock fails with LockNotAvailable instead of hanging.
+    LOCK_TIMEOUT = "5s"
+
+    @classmethod
+    def _during_write(cls, pg_api, action):
         """Run action on another connection while pg_api's next operation
         is about to write back what it propagated. Waits until action has
-        finished or is blocked on a lock, then lets the operation write;
-        returns the thread, to be joined after the operation."""
+        finished or is blocked on a lock, then lets the operation write.
+        Returns the patched write and a dict that receives the thread
+        ("thread", to be joined after the operation) and the exception
+        action raised ("error")."""
         import os
         import threading
         import time
@@ -1662,16 +1668,25 @@ class TestConcurrentWriters:
         import reasons.pg as pg
 
         original = pg._StoredNodes.write
-        fired = []
+        state = {}
+
+        def act(other):
+            try:
+                action(other)
+            except Exception as exc:  # the test asserts that there is none
+                state["error"] = exc
+            finally:
+                other.close()
 
         def write(store):
-            if not fired and store.cur.connection is pg_api.conn:
-                fired.append(1)
+            if "thread" not in state and store.cur.connection is pg_api.conn:
                 other = pg.PgApi(os.environ["DATABASE_URL"], pg_api.domain_id)
+                other.conn.execute(f"SET lock_timeout = '{cls.LOCK_TIMEOUT}'")
+                other.conn.commit()
                 pid = other.conn.info.backend_pid
-                thread = threading.Thread(target=lambda: (action(other), other.close()))
+                thread = threading.Thread(target=act, args=(other,))
+                state["thread"] = thread
                 thread.start()
-                fired.append(thread)
                 with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as watch:
                     for _ in range(500):
                         thread.join(0.01)
@@ -1685,18 +1700,24 @@ class TestConcurrentWriters:
                             break
             return original(store)
 
-        return write, fired
+        return write, state
 
     def _run(self, pg_api, monkeypatch, action, operation):
         import reasons.pg as pg
 
-        write, fired = self._during_write(pg_api, action)
+        pg_api.conn.execute(f"SET lock_timeout = '{self.LOCK_TIMEOUT}'")
+        pg_api.conn.commit()
+        write, state = self._during_write(pg_api, action)
         monkeypatch.setattr(pg._StoredNodes, "write", write)
-        operation()
-        monkeypatch.undo()
-        assert fired, "the operation wrote nothing back"
-        fired[1].join(10)
-        assert not fired[1].is_alive()
+        try:
+            operation()
+        finally:
+            monkeypatch.undo()
+            if "thread" in state:
+                state["thread"].join(10)
+        assert "thread" in state, "the operation wrote nothing back"
+        assert not state["thread"].is_alive()
+        assert "error" not in state, f"the other connection failed: {state['error']!r}"
 
     def test_metadata_set_meanwhile_on_a_propagated_node_is_kept(self, pg_api, monkeypatch):
         pg_api.add_node("a", "A")
@@ -1719,6 +1740,27 @@ class TestConcurrentWriters:
                   lambda: pg_api.retract_node("a"))
         values = {n: pg_api.show_node(n)["truth_value"] for n in ("a", "b", "c")}
         assert values == {"a": "OUT", "b": "OUT", "c": "OUT"}
+
+    def test_sync_agent_meanwhile_takes_the_lock_before_it_writes(self, pg_api, monkeypatch):
+        """One connection retracts ag:active, which takes ag:c1 OUT; the
+        other syncs the agent with a new text for c1 and a new c2. If the
+        sync writes c1's row before it waits for the domain's lock, the
+        retract then waits for that row while the sync waits for the
+        lock, and PostgreSQL aborts one of them as a deadlock."""
+        def claim(claim_id, text):
+            return {"id": claim_id, "text": text, "is_out": False, "source": "",
+                    "source_hash": "", "date": "", "metadata": {},
+                    "raw_justifications": []}
+
+        pg_api.sync_agent("ag", [claim("c1", "one")], [])
+        self._run(pg_api, monkeypatch,
+                  lambda other: other.sync_agent(
+                      "ag", [claim("c1", "one changed"), claim("c2", "two")], []),
+                  lambda: pg_api.retract_node("ag:active"))
+        nodes = {n: pg_api.show_node(n) for n in ("ag:active", "ag:c1", "ag:c2")}
+        assert nodes["ag:c1"]["text"] == "one changed"
+        assert {n: x["truth_value"] for n, x in nodes.items()} == {
+            "ag:active": "OUT", "ag:c1": "OUT", "ag:c2": "OUT"}
 
 
 class TestSchema:
