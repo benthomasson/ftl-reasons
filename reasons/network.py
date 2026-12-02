@@ -91,6 +91,8 @@ class Network:
         """
         if id in self.nodes:
             raise ValueError(f"Node '{id}' already exists")
+        for j in justifications or []:
+            self._refuse_own_outlist(id, j)
 
         if not created_at:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -506,9 +508,16 @@ class Network:
 
         A new reason to believe a retracted node ends its retraction: the
         node takes the value its justifications give.
+
+        A justification with the node in its own outlist is refused. One
+        that closes a longer cycle through an outlist is added, with a
+        warning in the log and under "warning" in the result: such a
+        cycle can leave the network without a consistent value.
         """
         if node_id not in self.nodes:
             raise KeyError(f"Node '{node_id}' not found")
+        self._refuse_own_outlist(node_id, justification)
+        cycle = self._outlist_cycle(node_id, justification)
 
         node = self.nodes[node_id]
         old_value = node.truth_value
@@ -543,12 +552,68 @@ class Network:
             changed.extend(self._propagate(node_id))
 
         self._log("add-justification", node_id, new_value)
-        return {
+        result = {
             "node_id": node_id,
             "old_truth_value": old_value,
             "new_truth_value": new_value,
             "changed": changed,
         }
+        if cycle:
+            warning = (
+                f"justification of {node_id} closes a cycle through an outlist "
+                f"({' -> '.join(cycle)}); its values may not settle"
+            )
+            self._log("warn", node_id, warning)
+            result["warning"] = warning
+        return result
+
+    @staticmethod
+    def _refuse_own_outlist(node_id: str, justification: "Justification") -> None:
+        """A justification that names its own node in its outlist can never
+        hold the node IN; it can only leave it without a consistent value."""
+        if node_id in justification.outlist:
+            raise ValueError(
+                f"Node '{node_id}' cannot be in the outlist of its own justification"
+            )
+
+    def _outlist_cycle(self, node_id: str, justification: "Justification") -> list[str] | None:
+        """The cycle through an outlist that adding justification to node_id
+        would close, as a list of node ids from node_id back to it, or None.
+
+        Searches the nodes that rest on node_id (its dependents, transitively),
+        remembering whether the path so far crossed an outlist reference;
+        the cost is that of one propagation over the same nodes.
+        """
+        targets_any = set(justification.outlist)  # the new edge is itself an outlist edge
+        targets_neg = set(justification.antecedents)  # needs an outlist edge on the path
+        start = (node_id, False)
+        parent: dict[tuple[str, bool], tuple[str, bool] | None] = {start: None}
+        queue = deque([start])
+        while queue:
+            state = queue.popleft()
+            current, crossed = state
+            if current in targets_any or (crossed and current in targets_neg):
+                path = []
+                while state is not None:
+                    path.append(state[0])
+                    state = parent[state]
+                return list(reversed(path)) + [node_id]
+            for dep_id in self.nodes[current].dependents:
+                dep = self.nodes.get(dep_id)
+                if dep is None:
+                    continue
+                flags = set()
+                for j in dep.justifications:
+                    if current in j.outlist:
+                        flags.add(True)
+                    if current in j.antecedents:
+                        flags.add(crossed)
+                for flag in flags:
+                    nxt = (dep_id, flag)
+                    if nxt not in parent:
+                        parent[nxt] = state
+                        queue.append(nxt)
+        return None
 
     def challenge(self, target_id: str, reason: str, challenge_id: str | None = None) -> dict:
         """Challenge a node — create a challenge node and add it to the target's outlist.

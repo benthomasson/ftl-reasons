@@ -1169,6 +1169,28 @@ class TestAddJustificationCascade:
         assert "Cascade" in out
 
 
+class TestAddJustificationOutlistCycle:
+
+    def test_own_outlist_refused(self, db_path):
+        run_cli("init", db_path=db_path)
+        run_cli("add", "p", "P", db_path=db_path)
+        run_cli("add", "a", "A", "--sl", "p", db_path=db_path)
+        out, err, code = run_cli("add-justification", "a", "--sl", "p", "--unless", "a",
+                                 db_path=db_path)
+        assert code == 1
+        assert "own justification" in err
+
+    def test_cycle_through_outlist_warned(self, db_path):
+        run_cli("init", db_path=db_path)
+        run_cli("add", "p", "P", db_path=db_path)
+        run_cli("add", "a", "A", "--sl", "p", db_path=db_path)
+        run_cli("add", "b", "B", "--sl", "a", db_path=db_path)
+        out, err, code = run_cli("add-justification", "a", "--sl", "p", "--unless", "b",
+                                 db_path=db_path)
+        assert code == 0
+        assert "Warning:" in out and "a -> b -> a" in out
+
+
 class TestRetractRestorationHints:
 
     def test_retract_restoration_hints(self, db_path):
