@@ -185,8 +185,9 @@ reasons list --challenged
 | `reasons import-beliefs FILE` | Import a beliefs.md registry (auto-detects nogoods.md) |
 | `reasons export` | Export network as JSON |
 | `reasons export-markdown` | Export as beliefs.md-compatible markdown (`-o FILE` to write) |
-| `reasons check-stale` | Check IN nodes for source file hash changes |
-| `reasons check-quotes` | Check that quotations in belief text (`«…»`, `“…”`, `"…"`) stand in the source files; exits 1 on a missing one (`--all`, `--node ID`, `--format json`, `--strict`, `--visible-to`) |
+| `reasons check-stale` | Check IN nodes for source file hash changes (a node pinned to lines is stale only when those lines' text changed; text found at other lines is reported as MOVED) |
+| `reasons check-quotes` | Check that quotations in belief text (`«…»`, `”…”`, `”…”`) stand in the source files; exits 1 on a missing one (`--all`, `--node ID`, `--format json`, `--strict`, `--visible-to`) |
+| `reasons pin-lines ID START END` | Pin a node to lines of its source file and store a hash of their text |
 | `reasons compact` | Token-budgeted summary (`--budget N`, `--no-truncate`) |
 
 ## Semantic search
