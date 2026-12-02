@@ -383,6 +383,8 @@ def add_node(
         if accepted_pr:
             metadata["accepted_pr"] = accepted_pr
 
+        for j in justifications:
+            net._refuse_own_outlist(node_id, j)
         node = net.add_node(
             id=node_id,
             text=text,
@@ -399,6 +401,7 @@ def add_node(
             "type": jtype,
             "premise_count": max_premises,
         }
+        _add_unsettled(net, result)
 
     return result
 
@@ -506,7 +509,8 @@ def retract_node(node_id: str, reason: str = "", db_path: str = DEFAULT_DB,
                         })
                     break
 
-        return {"changed": changed, "went_out": went_out, "went_in": went_in, "restoration_hints": hints}
+        return _add_unsettled(net, {"changed": changed, "went_out": went_out, "went_in": went_in,
+                                    "restoration_hints": hints})
 
 
 def what_if_retract(node_id: str, db_path: str = DEFAULT_DB,
@@ -771,8 +775,8 @@ def assert_node(node_id: str, db_path: str = DEFAULT_DB,
         changed = net.assert_node(node_id)
         went_out = [nid for nid in changed if before.get(nid) == "IN" and net.nodes[nid].truth_value == "OUT"]
         went_in = [nid for nid in changed if before.get(nid) == "OUT" and net.nodes[nid].truth_value == "IN"]
-        return {"changed": changed, "went_out": went_out, "went_in": went_in,
-                "truth_value": net.nodes[node_id].truth_value}
+        return _add_unsettled(net, {"changed": changed, "went_out": went_out, "went_in": went_in,
+                                    "truth_value": net.nodes[node_id].truth_value})
 
 
 def propagate(db_path: str = DEFAULT_DB,
@@ -781,7 +785,15 @@ def propagate(db_path: str = DEFAULT_DB,
         return _pg_dispatch(pg_conninfo, domain_id, "propagate")
     with _with_network(db_path, write=True) as net:
         changed = net.recompute_all()
-    return {"changed": changed}
+        return _add_unsettled(net, {"changed": changed})
+
+
+def _add_unsettled(net, result: dict) -> dict:
+    """List the components the operation left without a consistent value
+    (cycles through an outlist with no labelling), if any."""
+    if net.unsettled:
+        result["unsettled"] = [list(c) for c in net.unsettled]
+    return result
 
 
 def get_status(visible_to: list[str] | None = None, db_path: str = DEFAULT_DB,
@@ -1854,12 +1866,12 @@ def add_nogood(node_ids: list[str], db_path: str = DEFAULT_DB,
 
         changed = net.add_nogood(node_ids)
         ng = net.nogoods[-1]
-        return {
+        return _add_unsettled(net, {
             "nogood_id": ng.id,
             "nodes": ng.nodes,
             "changed": changed,
             "backtracked_to": backtracked_to,
-        }
+        })
 
 
 def get_belief_set(db_path: str = DEFAULT_DB,

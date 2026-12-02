@@ -510,17 +510,29 @@ class TestPropagationReachesAFixedPoint:
                 assert node.truth_value == net._compute_truth(node), nid
         assert not [e for e in net.log if e["action"] == "warn"]
 
-    def test_cycle_through_an_outlist_stops_with_a_warning(self):
-        """a: (p unless b); b: (a). No value of a satisfies the definition;
-        propagation stops after a bounded number of rounds and logs it."""
+    def test_odd_cycle_through_an_outlist_is_reported_and_left_out(self):
+        """a: (p unless b); b: (a). No labelling satisfies the definition:
+        the pass stops at once, leaves a and b OUT, marks them unsettled,
+        logs one warning and lists them in the result. Giving a a valid
+        justification later settles them."""
         net = Network()
         net.add_node("p", "P")
         net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
         net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["a"])])
         net.add_justification("a", Justification(type="SL", antecedents=["p"], outlist=["b"]))
-        net.remove_justification("a", 0)
+        log_before = len(net.log)
+        result = net.remove_justification("a", 0)
+        assert result["unsettled"] == [["a", "b"]]
+        assert result["changed"] == ["a", "b"]
+        assert (net.nodes["a"].truth_value, net.nodes["b"].truth_value) == ("OUT", "OUT")
+        assert net.nodes["a"].metadata.get("_unsettled") is True
+        assert len(net.log) - log_before < 6
         warnings = [e for e in net.log if e["action"] == "warn"]
-        assert warnings and "do not settle" in warnings[-1]["value"]
+        assert len(warnings) == 1 and "no consistent value for a, b" in warnings[0]["value"]
+        result = net.add_justification("a", Justification(type="SL", antecedents=["p"]))
+        assert "unsettled" not in result
+        assert (net.nodes["a"].truth_value, net.nodes["b"].truth_value) == ("IN", "IN")
+        assert "_unsettled" not in net.nodes["a"].metadata
 
 
 class TestRetractedNodeUnderJustificationEdits:
@@ -633,18 +645,39 @@ class TestAssertDerivedNode:
 
 
 class TestOwnOutlist:
-    """A node in the outlist of its own justification is refused; a longer
-    cycle through an outlist is reported."""
+    """A node in its own outlist is refused where a user creates one, and
+    read back, labelled by the rule for a cycle through an outlist, where a
+    store holds one."""
 
-    def test_add_node_refuses_its_own_outlist(self):
+    def test_api_add_refuses_its_own_outlist(self, tmp_path):
+        from reasons import api
+        db = str(tmp_path / "r.db")
+        api.add_node("p", "P", db_path=db)
+        with pytest.raises(ValueError, match="own justification"):
+            api.add_node("a", "A", sl="p", unless="a", db_path=db)
+
+    def test_add_node_reads_its_own_outlist_back_with_a_warning(self):
+        """Imports go through add_node; a: (p unless a) with p IN has no
+        consistent value, so a is OUT and reported."""
         net = Network()
         net.add_node("p", "P")
-        with pytest.raises(ValueError, match="own justification"):
-            net.add_node("a", "A", justifications=[
-                Justification(type="SL", antecedents=["p"], outlist=["a"]),
-            ])
-        assert "a" not in net.nodes
-        assert net.nodes["p"].dependents == set()
+        net.add_node("a", "A", justifications=[
+            Justification(type="SL", antecedents=["p"], outlist=["a"]),
+        ])
+        assert net.nodes["a"].truth_value == "OUT"
+        assert net.unsettled == [["a"]]
+        assert any("own justification" in e["value"] for e in net.log if e["action"] == "warn")
+
+    def test_own_outlist_with_another_valid_justification_is_in(self):
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("q", "Q")
+        net.add_node("a", "A", justifications=[
+            Justification(type="SL", antecedents=["q"]),
+            Justification(type="SL", antecedents=["p"], outlist=["a"]),
+        ])
+        assert net.nodes["a"].truth_value == "IN"
+        assert net.unsettled == []
 
     def test_add_justification_refuses_its_own_outlist(self):
         net = Network()
@@ -655,34 +688,105 @@ class TestOwnOutlist:
         assert len(net.nodes["a"].justifications) == 1
         assert "a" not in net.nodes["a"].dependents
 
-    def test_cycle_through_an_outlist_is_reported(self):
-        """b: a; adding (p unless b) to a closes a -> b -> a through b's
-        place in a's outlist."""
+    def test_even_cycle_through_outlists_keeps_a_consistent_labelling(self):
+        """a: (unless b); b: (unless a): two labellings; the present one is
+        kept, nothing is reported, and retracting one side moves the other."""
         net = Network()
-        net.add_node("p", "P")
-        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
-        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["a"])])
-        result = net.add_justification(
-            "a", Justification(type="SL", antecedents=["p"], outlist=["b"]))
-        assert "a -> b -> a" in result["warning"]
-        assert any(e["action"] == "warn" and "cycle" in e["value"] for e in net.log)
+        net.add_node("a", "A", justifications=[Justification(type="SL", outlist=["b"])])
+        net.add_node("b", "B", justifications=[Justification(type="SL", outlist=["a"])])
+        assert (net.nodes["a"].truth_value, net.nodes["b"].truth_value) == ("IN", "OUT")
+        assert net.unsettled == []
+        net.retract("a")
+        assert net.nodes["b"].truth_value == "IN"
+        net.assert_node("a")
+        assert (net.nodes["a"].truth_value, net.nodes["b"].truth_value) == ("OUT", "IN")
+        assert net.unsettled == []
 
-    def test_cycle_closed_by_an_antecedent_is_reported(self):
-        """c: (p unless b); adding (c) to b closes b -> c -> b, where the
-        outlist reference is the old one."""
-        net = Network()
-        net.add_node("p", "P")
-        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["p"])])
-        net.add_node("c", "C", justifications=[
-            Justification(type="SL", antecedents=["p"], outlist=["b"]),
-        ])
-        result = net.add_justification("b", Justification(type="SL", antecedents=["c"]))
-        assert "b -> c -> b" in result["warning"]
 
-    def test_cycle_of_antecedents_only_is_not_reported(self):
+class TestReviewedCases:
+    """Two cases found by an independent read of the propagation change."""
+
+    def test_challenge_defend_cycle_reaches_its_one_labelling(self):
+        """n0 challenged by c1, c1 defended by d7, then d7 given the
+        justification (n2, n0, c1). The only consistent labelling is c1 IN,
+        d7 OUT, n0 OUT; propagation must reach it, not stop."""
+        net = Network()
+        net.add_node("n0", "t")
+        net.challenge("n0", "why", challenge_id="c1")
+        net.add_node("n2", "t")
+        net.defend("n0", "c1", "because", defense_id="d7")
+        result = net.add_justification("d7", Justification(type="SL", antecedents=["n2", "n0", "c1"]))
+        values = {n: net.nodes[n].truth_value for n in ("n0", "c1", "d7")}
+        assert values == {"n0": "OUT", "c1": "IN", "d7": "OUT"}
+        assert not result.get("unsettled")
+        assert not [e for e in net.log if e["action"] == "warn"]
+        assert net.recompute_all() == []
+
+    def test_supersede_never_puts_a_node_in_its_own_outlist(self):
+        net = Network()
+        net.add_node("a", "A")
+        net.add_node("b", "B")
+        with pytest.raises(ValueError, match="itself"):
+            net.supersede("a", "a")
+        net.supersede("a", "b")
+        net.supersede("b", "a", transitive=True)
+        for nid, node in net.nodes.items():
+            for j in node.justifications:
+                assert nid not in j.outlist, (nid, j.outlist)
+
+
+class TestReferenceToANodeCreatedLater:
+    """A justification may name a node that does not exist yet; when it is
+    created, the nodes that name it are evaluated again."""
+
+    def test_outlist_names_a_node_created_later(self):
+        net = Network()
+        net.add_node("x", "X", justifications=[Justification(type="SL", outlist=["y"])])
+        assert net.nodes["x"].truth_value == "IN"
+        net.add_node("y", "Y")
+        assert net.nodes["x"].truth_value == "OUT"
+        assert net.verify_dependents() == []
+        net.retract("y")
+        assert net.nodes["x"].truth_value == "IN"
+
+    def test_antecedent_names_a_node_created_later(self):
+        net = Network()
+        net.add_node("x", "X", justifications=[Justification(type="SL", antecedents=["y"])])
+        net.add_node("z", "Z", justifications=[Justification(type="SL", antecedents=["x"])])
+        assert net.nodes["z"].truth_value == "OUT"
+        net.add_node("y", "Y")
+        assert (net.nodes["x"].truth_value, net.nodes["z"].truth_value) == ("IN", "IN")
+
+    def test_added_justification_names_a_node_created_later(self):
         net = Network()
         net.add_node("p", "P")
+        net.add_node("x", "X", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_justification("x", Justification(type="SL", antecedents=["y"]))
+        net.retract("p")
+        assert net.nodes["x"].truth_value == "OUT"
+        net.add_node("y", "Y")
+        assert net.nodes["x"].truth_value == "IN"
+
+
+class TestChangeLists:
+    """An operation lists each node whose value it changed, once, and no
+    node whose value is the same afterwards."""
+
+    def test_transitive_supersede_lists_each_change_once(self):
+        net = Network()
+        for n in ("a", "b", "c"):
+            net.add_node(n, n.upper())
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["a"])])
+        net.supersede("a", "b")
+        net.retract("b")
+        result = net.supersede("b", "c", transitive=True)
+        assert sorted(result["changed"]) == ["a", "d"]
+        assert len(result["changed"]) == len(set(result["changed"]))
+
+    def test_unchanged_edited_node_is_not_listed(self):
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("q", "Q")
         net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
-        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["a"])])
-        result = net.add_justification("a", Justification(type="SL", antecedents=["b"]))
-        assert "warning" not in result
+        result = net.add_justification("a", Justification(type="SL", antecedents=["q"]))
+        assert result["changed"] == []
