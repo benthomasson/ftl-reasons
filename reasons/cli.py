@@ -1288,7 +1288,17 @@ def cmd_review_link(args):
 
 def cmd_stamp_links(args):
     _require_sqlite(args, "stamp-links")
-    result = api.stamp_links(db_path=args.db)
+    try:
+        result = api.stamp_links(db_path=args.db, from_export=args.from_export)
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    if args.from_export:
+        if not result["old_has_fingerprints"]:
+            print(f"{args.from_export} has no link fingerprints; nothing to carry")
+        print(f"From {args.from_export}: carried {result['carried']} link(s); "
+              f"justifications matched {result['matched']}, no equal {result['no_equal']}; "
+              f"old-export nodes gone {result['gone']}")
     print(f"Links stamped: {result['stamped']}")
 
 
@@ -3796,6 +3806,8 @@ def main():
                    help="Review only this justification (default: all)")
     p = sub.add_parser("stamp-links",
                        help="Take missing link fingerprints from current text (never overwrites)")
+    p.add_argument("--from", dest="from_export", default=None, metavar="OLD_EXPORT",
+                   help="Carry fingerprints from an earlier export of a store rebuilt from scratch")
 
     # pin-sources
     p = sub.add_parser("pin-sources", help="Pin source links to git commit SHA")

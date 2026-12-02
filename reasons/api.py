@@ -2957,14 +2957,31 @@ def review_link(node_id: str, index: int | None = None,
         return {"node_id": node_id, "index": index, "restamped": restamped}
 
 
-def stamp_links(db_path: str = DEFAULT_DB) -> dict:
+def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None) -> dict:
     """Take missing link fingerprints from current text (old stores).
 
-    Never overwrites an existing fingerprint, so it cannot clear a
-    suspect link. Returns: {"stamped": int}
+    Never overwrites an existing fingerprint from current text, so it
+    cannot clear a suspect link. With from_export (a JSON export of an
+    earlier build of this store), first take that export's fingerprints
+    for every justification whose type, antecedents and outlist are
+    unchanged (Network.carry_links_from), so a store rebuilt from scratch
+    flags premises whose text changed between builds.
+
+    Returns: {"stamped": int} and, with from_export, the carry counts
+    ("carried", "matched", "no_equal", "gone", "old_has_fingerprints").
     """
+    old_nodes = None
+    if from_export:
+        path = Path(from_export)
+        if not path.exists():
+            raise FileNotFoundError(f"File not found: {from_export}")
+        old_nodes = json.loads(path.read_text()).get("nodes", {})
     with _with_network(db_path, write=True) as net:
-        return {"stamped": net.stamp_links()}
+        result = {}
+        if old_nodes is not None:
+            result.update(net.carry_links_from(old_nodes))
+        result["stamped"] = net.stamp_links()
+        return result
 
 
 def hash_sources(
