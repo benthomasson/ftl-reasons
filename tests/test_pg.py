@@ -1462,6 +1462,28 @@ class TestAssertDerivedNode:
         assert result["total_affected"] == 0
 
 
+class TestRefusals:
+    """The refusals of the in-memory network's commands."""
+
+    def test_add_node_refuses_its_own_outlist(self, pg_api):
+        pg_api.add_node("p", "P")
+        with pytest.raises(ValueError, match="own justification"):
+            pg_api.add_node("a", "A", sl="p", unless="a")
+
+    def test_add_justification_refuses_its_own_outlist(self, pg_api):
+        pg_api.add_node("p", "P")
+        pg_api.add_node("a", "A", sl="p")
+        with pytest.raises(ValueError, match="own justification"):
+            pg_api.add_justification("a", sl="p", unless="a")
+        pg_api.conn.rollback()
+        assert len(pg_api.show_node("a")["justifications"]) == 1
+
+    def test_supersede_refuses_a_node_superseding_itself(self, pg_api):
+        pg_api.add_node("a", "A")
+        with pytest.raises(ValueError, match="itself"):
+            pg_api.supersede("a", "a")
+
+
 class TestCyclesThroughAnOutlist:
     """A cycle through an outlist keeps a consistent labelling where one
     exists; one with none is left OUT, marked and reported."""

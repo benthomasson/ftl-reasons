@@ -365,6 +365,12 @@ class PgApi:
             self._lock(cur)
         return _StoredNetwork(cur, self.domain_id)
 
+    @staticmethod
+    def _refuse_own_outlist(node_id, justifications):
+        for j in justifications:
+            Network._refuse_own_outlist(node_id, Justification(
+                type=j["type"], antecedents=j["antecedents"], outlist=j["outlist"]))
+
     # ── Schema ──────────────────────────────────────────────────
 
     def init_db(self, project_name: str = ""):
@@ -503,6 +509,7 @@ class PgApi:
                         if active_id not in j["antecedents"]:
                             j["antecedents"].append(active_id)
 
+            self._refuse_own_outlist(node_id, justifications)
             if justifications:
                 self._validate_refs(cur, justifications)
 
@@ -563,6 +570,7 @@ class PgApi:
                         for o in j["outlist"]
                     ]
 
+            self._refuse_own_outlist(node_id, justifications)
             self._validate_refs(cur, justifications)
 
             for j in justifications:
@@ -1799,6 +1807,8 @@ class PgApi:
             new_meta = row[0]
             if isinstance(new_meta, str):
                 new_meta = json.loads(new_meta)
+            if old_id == new_id:
+                raise ValueError(f"Node '{old_id}' cannot supersede itself")
 
             cur.execute(
                 "SELECT id, outlist FROM rms_justifications "
