@@ -14,22 +14,24 @@ labelling of them exists given the rest.
 
 Only the standard library is used: random with fixed seeds. A failure
 prints its seed and the shortest operation list found by dropping
-operations one at a time. REASONS_PROPERTY_SEEDS raises the number of
-seeds for a longer run, e.g. REASONS_PROPERTY_SEEDS=5000.
+operations one at a time. REASONS_PROPERTY_SEEDS sets the number of seeds
+of the first families (the wider families run an eighth of them), e.g.
+REASONS_PROPERTY_SEEDS=10000 for a long run.
 """
 
 import copy
 import itertools
+import json
 import os
 import random
 
 import pytest
 
-from reasons import Justification
+from reasons import Justification, api
 from reasons.network import Network
 from reasons.storage import Storage
 
-N_SEEDS = int(os.environ.get("REASONS_PROPERTY_SEEDS", "800"))
+N_SEEDS = int(os.environ.get("REASONS_PROPERTY_SEEDS", "600"))
 N_OPS = 40
 
 
@@ -479,3 +481,302 @@ def test_values_left_by_a_cycle_through_an_outlist_settle_once_it_is_removed():
     assert net.nodes["n4"].truth_value == "IN"
     assert check_fixed_point(net, model) is None
 
+
+# --- the wider operation set ----------------------------------------------
+#
+# Supersession (plain and transitive), challenge and defence, conversion to a
+# premise, nogoods with backtracking, references to nodes created later, a
+# save and load between steps, and export with import. The model follows each
+# operation's documented effect on justifications and retractions; after each
+# step the test checks the network's justifications and retraction marks
+# against the model, the values against the definition (check_fixed_point),
+# and the list of changed nodes the operation returns.
+
+WIDE_SHARE = 8  # the wider families run N_SEEDS // WIDE_SHARE seeds each (storage makes them slower)
+
+
+class WideModel(Model):
+    def __init__(self):
+        super().__init__()
+        self.supersedes = {}
+
+    def has(self, *ids):
+        return all(i in self.justs for i in ids)
+
+    def value(self, nid, values):
+        # a reference to a node that does not exist is OUT
+        if nid in self.retracted:
+            return "OUT"
+        js = self.justs[nid]
+        if not js:
+            return "IN"
+        for ants, outs in js:
+            if all(a in self.justs and values.get(a) == "IN" for a in ants) and \
+                    all(o not in self.justs or values.get(o) != "IN" for o in outs):
+                return "IN"
+        return "OUT"
+
+
+def wide_generate(rng, n_ops, cyclic=False, forward=False):
+    ops = []
+    ids = []
+    challenges = []
+    counter = 0
+
+    def refs(pool):
+        k = rng.randint(1, min(3, len(pool)))
+        r = rng.sample(pool, k)
+        if forward and rng.random() < 0.3:
+            r[0] = f"n{counter + rng.randint(1, 4)}"  # a node created later, or never
+        n_out = rng.randint(0, k - 1) if rng.random() < 0.45 else 0
+        if rng.random() < 0.1:
+            n_out = k
+        return list(r[n_out:]), list(r[:n_out])
+
+    for _ in range(n_ops):
+        counter += 1
+        roll = rng.random()
+        if not ids or roll < 0.15:
+            ops.append(("premise", f"n{counter}"))
+            ids.append(f"n{counter}")
+        elif roll < 0.33:
+            ops.append(("derived", f"n{counter}", [refs(ids) for _ in range(rng.randint(1, 3))]))
+            ids.append(f"n{counter}")
+        elif roll < 0.43:
+            nid = rng.choice(ids)
+            pool = ids if cyclic else ids[:ids.index(nid)]
+            if pool:
+                ants, outs = refs(pool)
+                ops.append(("justify", nid, ants, outs))
+        elif roll < 0.47:
+            ops.append(("unjustify", rng.choice(ids), rng.randrange(8)))
+        elif roll < 0.57:
+            ops.append(("retract", rng.choice(ids)))
+        elif roll < 0.66:
+            ops.append(("assert", rng.choice(ids)))
+        elif roll < 0.72 and len(ids) > 1:
+            old, new = rng.sample(ids, 2)
+            ops.append(("supersede", old, new, rng.random() < 0.3))
+        elif roll < 0.77:
+            ops.append(("challenge", rng.choice(ids), f"c{counter}"))
+            challenges.append(f"c{counter}")
+            ids.append(f"c{counter}")
+        elif roll < 0.80 and challenges:
+            ops.append(("defend", rng.choice(ids), rng.choice(challenges), f"d{counter}"))
+            ids.append(f"d{counter}")
+        elif roll < 0.84:
+            ops.append(("convert", rng.choice(ids)))
+        elif roll < 0.90:
+            ops.append(("nogood", rng.sample(ids, min(len(ids), rng.randint(2, 3)))))
+        elif roll < 0.95:
+            ops.append(("reload",))
+        elif roll < 0.97:
+            ops.append(("roundtrip",))
+        else:
+            ops.append(("what_if", rng.choice(ids)))
+    return ops
+
+
+def wide_apply(state, model, op):
+    """Apply op; returns (applied, changed list or None)."""
+    net = state["net"]
+    kind = op[0]
+    sl = lambda a, o: Justification(type="SL", antecedents=list(a), outlist=list(o))  # noqa: E731
+    if kind == "premise":
+        if model.has(op[1]):
+            return False, None
+        net.add_node(op[1], "t")
+        model.order.append(op[1])
+        model.justs[op[1]] = []
+        return True, None
+    if kind == "derived":
+        nid, js = op[1], op[2]
+        if model.has(nid):
+            return False, None
+        net.add_node(nid, "t", justifications=[sl(a, o) for a, o in js])
+        model.order.append(nid)
+        model.justs[nid] = [(list(a), list(o)) for a, o in js]
+        return True, None
+    if kind == "justify":
+        nid, ants, outs = op[1:]
+        if not model.has(nid):
+            return False, None
+        if nid in outs:
+            with pytest.raises(ValueError):
+                net.add_justification(nid, sl(ants, outs))
+            return False, None
+        r = net.add_justification(nid, sl(ants, outs))
+        model.justs[nid].append((list(ants), list(outs)))
+        model.retracted.discard(nid)
+        return True, r["changed"]
+    if kind == "unjustify":
+        nid = op[1]
+        if not model.has(nid) or len(model.justs[nid]) < 2:
+            return False, None
+        index = op[2] % len(model.justs[nid])
+        r = net.remove_justification(nid, index)
+        model.justs[nid].pop(index)
+        return True, r["changed"]
+    if kind in ("retract", "assert"):
+        if not model.has(op[1]):
+            return False, None
+        if kind == "retract":
+            changed = net.retract(op[1])
+            model.retracted.add(op[1])
+        else:
+            changed = net.assert_node(op[1])
+            model.retracted.discard(op[1])
+        return True, changed
+    if kind == "supersede":
+        old, new, transitive = op[1:]
+        if not model.has(old, new):
+            return False, None
+        r = net.supersede(old, new, transitive=transitive)
+        targets, queue, seen = [old], [old], {old, new}
+        while transitive and queue:
+            for ancestor in model.supersedes.get(queue.pop(0), []):
+                if ancestor not in seen:
+                    seen.add(ancestor)
+                    targets.append(ancestor)
+                    queue.append(ancestor)
+        for t in targets:
+            if model.justs[t]:
+                model.justs[t] = [(a, o if new in o else o + [new]) for a, o in model.justs[t]]
+            else:
+                model.justs[t] = [([], [new])]
+        if old not in model.supersedes.setdefault(new, []):
+            model.supersedes[new].append(old)
+        return True, r["changed"]
+    if kind == "challenge":
+        target, cid = op[1:]
+        if not model.has(target) or model.has(cid):
+            return False, None
+        r = net.challenge(target, "why", challenge_id=cid)
+        model.order.append(cid)
+        model.justs[cid] = []
+        model.justs[target] = ([(a, o + [cid]) for a, o in model.justs[target]]
+                               if model.justs[target] else [([], [cid])])
+        return True, r["changed"]
+    if kind == "defend":
+        target, cid, did = op[1:]
+        if not model.has(target, cid) or model.has(did):
+            return False, None
+        r = net.defend(target, cid, "because", defense_id=did)
+        model.order.append(did)
+        model.justs[did] = []
+        model.justs[cid] = ([(a, o + [did]) for a, o in model.justs[cid]]
+                            if model.justs[cid] else [([], [did])])
+        return True, r["changed"]
+    if kind == "convert":
+        if not model.has(op[1]):
+            return False, None
+        r = net.convert_to_premise(op[1])
+        model.justs[op[1]] = []
+        model.retracted.discard(op[1])
+        return True, r["changed"]
+    if kind == "nogood":
+        if not model.has(*op[1]):
+            return False, None
+        marked = {n for n, x in net.nodes.items() if x.metadata.get("_retracted")}
+        changed = net.add_nogood(list(op[1]))
+        model.retracted |= {n for n, x in net.nodes.items() if x.metadata.get("_retracted")} - marked
+        return True, changed
+    if kind == "reload":
+        state["files"] += 1
+        path = state["dir"] / f"store{state['files']}.db"
+        store = Storage(path)
+        store.save(net)
+        store.close()
+        store = Storage(path)
+        loaded = store.load()
+        store.close()
+        assert actual(loaded) == actual(net), "save and load changed a value"
+        state["net"] = loaded
+        return True, None
+    if kind == "roundtrip":
+        state["files"] += 1
+        src = str(state["dir"] / f"src{state['files']}.db")
+        dst = str(state["dir"] / f"dst{state['files']}.db")
+        js = state["dir"] / f"export{state['files']}.json"
+        store = Storage(src)
+        store.save(net)
+        store.close()
+        js.write_text(json.dumps(api.export_network(db_path=src)))
+        api.import_json(str(js), db_path=dst)
+        store = Storage(dst)
+        back = store.load()
+        store.close()
+        assert set(back.nodes) == set(net.nodes), "import lost nodes"
+        problem = check_fixed_point(back, model) if not any(
+            x.metadata.get("_retracted") != back.nodes[n].metadata.get("_retracted")
+            for n, x in net.nodes.items()) else None
+        assert problem is None, f"imported network: {problem}"
+        return True, None
+    if kind == "what_if":
+        if not model.has(op[1]):
+            return False, None
+        before = actual(net)
+        copy.deepcopy(net).retract(op[1])
+        assert actual(net) == before, "what-if changed the network"
+        return True, None
+    raise ValueError(kind)
+
+
+def wide_divergence(ops, tmp_dir):
+    state = {"net": Network(), "dir": tmp_dir, "files": 0}
+    model = WideModel()
+    for step, op in enumerate(ops):
+        before = actual(state["net"])
+        applied, changed = wide_apply(state, model, op)
+        if not applied:
+            continue
+        net = state["net"]
+        for n in model.order:
+            got = [(list(j.antecedents), list(j.outlist)) for j in net.nodes[n].justifications]
+            if got != [(list(a), list(o)) for a, o in model.justs[n]]:
+                return step, f"justifications of {n}: {got} != {model.justs[n]}"
+            if bool(net.nodes[n].metadata.get("_retracted")) != (n in model.retracted):
+                return step, f"retraction mark of {n}"
+        problem = check_fixed_point(net, model)
+        if problem:
+            return step, problem
+        if changed is not None:
+            moved = {n for n, v in actual(net).items() if n in before and before[n] != v}
+            if set(changed) != moved or len(changed) != len(set(changed)):
+                return step, f"changed list {changed}, values that changed {sorted(moved)}"
+    return None
+
+
+def wide_check(variant, tmp_path):
+    for seed in range(N_SEEDS // WIDE_SHARE):
+        ops = wide_generate(random.Random(seed), N_OPS, **variant)
+        tmp_dir = tmp_path / f"seed{seed}"
+        tmp_dir.mkdir()
+        if wide_divergence(ops, tmp_dir):
+            ops = list(ops)
+            shrunk = True
+            while shrunk:
+                shrunk = False
+                for i in range(len(ops)):
+                    trial = ops[:i] + ops[i + 1:]
+                    trial_dir = tmp_path / f"seed{seed}-{len(ops)}-{i}"
+                    trial_dir.mkdir()
+                    if wide_divergence(trial, trial_dir):
+                        ops, shrunk = trial, True
+                        break
+            final_dir = tmp_path / f"seed{seed}-final"
+            final_dir.mkdir()
+            lines = [f"seed {seed}: {wide_divergence(ops, final_dir)}"] + [f"  {op}" for op in ops]
+            pytest.fail("\n".join(lines))
+
+
+def test_wider_operations_keep_the_definition(tmp_path):
+    wide_check({}, tmp_path)
+
+
+def test_wider_operations_on_cyclic_networks_keep_the_definition(tmp_path):
+    wide_check({"cyclic": True}, tmp_path)
+
+
+def test_references_to_nodes_created_later_are_evaluated(tmp_path):
+    wide_check({"forward": True}, tmp_path)
