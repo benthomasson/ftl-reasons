@@ -84,6 +84,8 @@ def cmd_add_justification(args):
         print(f"  Truth value: {result['old_truth_value']} → {result['new_truth_value']}")
         if result["changed"]:
             print(f"  Cascade: {', '.join(result['changed'])}")
+        if result.get("warning"):
+            print(f"  Warning: {result['warning']}")
         _warn_multi_premise(result.get("premise_count", 0), getattr(args, "any", False))
     except (KeyError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
