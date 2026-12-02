@@ -2963,8 +2963,8 @@ def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None) -> di
     Never overwrites an existing fingerprint from current text, so it
     cannot clear a suspect link. With from_export (a JSON export of an
     earlier build of this store), first take that export's fingerprints
-    for every justification whose type, antecedents and outlist are
-    unchanged (Network.carry_links_from), so a store rebuilt from scratch
+    for every justification whose type, antecedent set and outlist set
+    are unchanged (Network.carry_links_from), so a store rebuilt from scratch
     flags premises whose text changed between builds.
 
     Returns: {"stamped": int} and, with from_export, the carry counts

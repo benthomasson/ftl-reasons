@@ -629,6 +629,31 @@ class TestStampFrom:
         api.stamp_links(db_path=b2, from_export=old)
         assert truth_values(b2) == before
 
+    def test_reordered_antecedents_are_carried(self, tmp_path):
+        b2, old = self._builds(tmp_path, d_sl="q,p")
+        result = api.stamp_links(db_path=b2, from_export=old)
+        assert result["no_equal"] == 0
+        assert suspects(b2) == [("d", 0, "p"), ("f", 0, "p")]
+
+    def test_duplicate_old_justifications_keep_the_flag(self, tmp_path):
+        """old d has two equal justifications, j0 reviewed, j1 not."""
+        b1 = str(tmp_path / "b1.db")
+        api.init_db(db_path=b1)
+        api.add_node("p", "p says one", db_path=b1)
+        api.add_node("d", "derived", sl="p", db_path=b1)
+        api.add_justification("d", sl="p", db_path=b1)
+        rewrite_text(b1, "p", "p says two")
+        api.review_link("d", index=0, db_path=b1)
+        assert suspects(b1) == [("d", 1, "p")]
+        old = tmp_path / "b1.json"
+        old.write_text(json.dumps(api.export_network(db_path=b1)))
+        b2 = str(tmp_path / "b2.db")
+        api.init_db(db_path=b2)
+        api.add_node("p", "p says two", db_path=b2)
+        api.add_node("d", "derived", sl="p", db_path=b2)
+        api.stamp_links(db_path=b2, from_export=str(old))
+        assert suspects(b2) == [("d", 0, "p")]
+
 
 
 STAMP_FROM_SCRIPT = r"""

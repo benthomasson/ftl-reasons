@@ -883,11 +883,13 @@ class Network:
     def carry_links_from(self, old_nodes: dict) -> dict:
         """Take fingerprints from an earlier export of a rebuilt store.
 
-        For each justification here whose type, antecedents and outlist equal
-        a justification of the same node in old_nodes (export "nodes"), each
-        link the old export stamped takes the old fingerprint, unless the
-        link here is already suspect (that would clear it). A justification
-        with no equal keeps its own stamp. Changes no truth value.
+        For each justification here whose type, antecedent set and outlist
+        set equal those of one or more justifications of the same node in
+        old_nodes (export "nodes", validated by the caller), each link the
+        old export stamped takes the fingerprint _flagging_first picks among
+        them, unless the link here is already suspect (that would clear it).
+        A justification with no equal keeps its own stamp. Changes no truth
+        value.
 
         Returns: {"carried": links whose fingerprint changed,
                   "matched": justifications with an equal,
@@ -896,40 +898,44 @@ class Network:
                   "old_has_fingerprints": bool}
         """
         from .merkle import compute_text_hash
+
+        def shape(jtype, antecedents, outlist):
+            return (jtype, frozenset(antecedents), frozenset(outlist))
+
         carried = matched = no_equal = 0
-        old_has = False
         for nid in sorted(self.nodes):
             olds = (old_nodes.get(nid) or {}).get("justifications") or []
             for j in self.nodes[nid].justifications:
-                equal = next(
-                    (o for o in olds
-                     if o.get("type") == j.type
-                     and list(o.get("antecedents") or []) == list(j.antecedents)
-                     and list(o.get("outlist") or []) == list(j.outlist)),
-                    None,
-                )
-                if equal is None:
+                mine_shape = shape(j.type, j.antecedents, j.outlist)
+                equals = [
+                    o for o in olds
+                    if shape(o.get("type"), o.get("antecedents") or [],
+                             o.get("outlist") or []) == mine_shape
+                ]
+                if not equals:
                     no_equal += 1
                     continue
                 matched += 1
-                old_hashes = equal.get("link_hashes") or {}
-                old_has = old_has or bool(old_hashes)
                 for link_id in dict.fromkeys(list(j.antecedents) + list(j.outlist)):
-                    h = old_hashes.get(link_id)
-                    if not h or link_id not in self.nodes:
+                    if link_id not in self.nodes:
+                        continue
+                    candidates = [
+                        (o.get("link_hashes") or {})[link_id] for o in equals
+                        if (o.get("link_hashes") or {}).get(link_id)
+                    ]
+                    if not candidates:
                         continue
                     mine = j.link_hashes.get(link_id)
-                    current = compute_text_hash(self.nodes[link_id].text)
-                    if mine and mine != current:
+                    if mine and mine != compute_text_hash(self.nodes[link_id].text):
                         continue  # already suspect: never cleared here
+                    h = self._flagging_first(link_id, candidates)
                     if mine != h:
                         j.link_hashes[link_id] = h
                         carried += 1
-        if not old_has:
-            old_has = any(
-                o.get("link_hashes")
-                for nd in old_nodes.values() for o in (nd.get("justifications") or [])
-            )
+        old_has = any(
+            o.get("link_hashes")
+            for nd in old_nodes.values() for o in (nd.get("justifications") or [])
+        )
         gone = sum(1 for nid in old_nodes if nid not in self.nodes)
         return {"carried": carried, "matched": matched, "no_equal": no_equal,
                 "gone": gone, "old_has_fingerprints": old_has}
