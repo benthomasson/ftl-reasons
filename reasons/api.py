@@ -4097,9 +4097,10 @@ def merge_networks(
                     for out_id in j.outlist:
                         if out_id in net.nodes:
                             net.nodes[out_id].dependents.add(nid)
-                # theirs' recorded fingerprints stand; where theirs has none,
-                # ours' are carried; the rest are stamped after every text
-                # change of this merge is applied, so id order does not matter.
+                # Per link, theirs' and ours' fingerprints are weighed by
+                # Network._flagging_first (one that flags wins); links neither
+                # side stamped are stamped after every text change of this
+                # merge is applied, so id order does not matter.
                 net._carry_links(replaced, existing.justifications)
                 restamp.append(nid)
                 target_tv = ndata.get("truth_value", "IN")
