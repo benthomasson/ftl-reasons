@@ -817,3 +817,27 @@ class TestUnsettledComponentLabelledAgain:
         values = {n: net.nodes[n].truth_value for n in ("n1", "n4", "n5", "n10")}
         assert values == {"n1": "IN", "n4": "IN", "n5": "OUT", "n10": "IN"}
         assert not [n for n, x in net.nodes.items() if x.metadata.get("_unsettled")]
+
+
+class TestSearchFindsALabellingNearItsBound:
+    """p; z: (p) or (y.. unless a); each y: (unless z); w: (z); a: (unless w).
+    After retract p the only labelling is z OUT, w OUT, a IN, every y IN.
+    The search must find it, not report a component without one."""
+
+    @pytest.mark.parametrize("k", [12, 14, 20])
+    def test_component_with_many_nodes_resting_on_one(self, k):
+        sl = lambda ants, outs=(): Justification(type="SL", antecedents=list(ants), outlist=list(outs))
+        net = Network()
+        net.add_node("p", "t")
+        net.add_node("z", "t", justifications=[sl(["p"])])
+        ys = [f"y{i:02d}" for i in range(k)]
+        for y in ys:
+            net.add_node(y, "t", justifications=[sl([], ["z"])])
+        net.add_node("w", "t", justifications=[sl(["z"])])
+        net.add_node("a", "t", justifications=[sl([], ["w"])])
+        net.add_justification("z", sl(ys, ["a"]))
+        net.retract("p")
+        assert net.unsettled == []
+        assert (net.nodes["z"].truth_value, net.nodes["w"].truth_value, net.nodes["a"].truth_value) == ("OUT", "OUT", "IN")
+        assert all(net.nodes[y].truth_value == "IN" for y in ys)
+        assert net.recompute_all() == [] and net.unsettled == []

@@ -784,3 +784,47 @@ def test_wider_operations_on_cyclic_networks_keep_the_definition(tmp_path):
 
 def test_references_to_nodes_created_later_are_evaluated(tmp_path):
     wide_check({"forward": True}, tmp_path)
+
+
+# --- components near the search bound --------------------------------------
+#
+# p; z: (p) or (y1 .. yk unless a); each y: (unless z); w: (z); a: (unless w).
+# One component of k + 3 nodes through outlists. Whatever is retracted among
+# p, z, w and the y nodes (a never is), a labelling exists: z follows p (or is
+# OUT), the y nodes the opposite, w follows z, a the opposite. The network must
+# find one after every step, with nothing left unsettled or undecided.
+
+
+def test_components_near_the_search_bound_are_labelled():
+    sl = lambda ants, outs=(): Justification(type="SL", antecedents=list(ants), outlist=list(outs))  # noqa: E731
+    for seed in range(N_SEEDS // WIDE_SHARE):
+        rng = random.Random(seed)
+        k = rng.randint(8, 24)
+        net = Network()
+        net.add_node("p", "t")
+        net.add_node("z", "t", justifications=[sl(["p"])])
+        ys = [f"y{i:02d}" for i in range(k)]
+        for y in ys:
+            net.add_node(y, "t", justifications=[sl([], ["z"])])
+        net.add_node("w", "t", justifications=[sl(["z"])])
+        net.add_node("a", "t", justifications=[sl([], ["w"])])
+        net.add_justification("z", sl(ys, ["a"]))
+        model = WideModel()
+        for n in net.nodes:
+            model.order.append(n)
+            model.justs[n] = [(list(j.antecedents), list(j.outlist)) for j in net.nodes[n].justifications]
+        steps = []
+        for _ in range(12):
+            target = rng.choice(["p", "z", "w"] + ys)
+            if rng.random() < 0.5:
+                net.retract(target)
+                model.retracted.add(target)
+                steps.append(("retract", target))
+            else:
+                net.assert_node(target)
+                model.retracted.discard(target)
+                steps.append(("assert", target))
+            problem = check_fixed_point(net, model)
+            if not problem and (net.unsettled or net.undecided):
+                problem = f"reported {net.unsettled} {net.undecided} though a labelling exists"
+            assert problem is None, f"seed {seed}, k {k}, steps {steps}: {problem}"
