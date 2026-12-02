@@ -1146,8 +1146,9 @@ def cmd_check_stale(args):
     if result.get("lines_unhashed"):
         print(f"NOTE: {result['lines_unhashed']} node(s) pinned to lines have no "
               "lines hash and are checked against the whole file.")
-        print("  Run 'reasons check-stale --upgrade-hashes' to store one "
-              "where the file is unchanged.\n")
+        print("  Run 'reasons check-stale --upgrade-hashes' to store one where "
+              "the file is unchanged, or 'reasons check-stale --git' to take it "
+              "from the pinned commit.\n")
 
     moved = result.get("moved", [])
     if not result["stale"] and not moved:
@@ -1342,6 +1343,9 @@ def cmd_pin_lines(args):
     sha = result["pinned_sha"][:12] if result.get("pinned_sha") else "(none)"
     auto = " (auto-pinned SHA)" if result.get("auto_pinned") else ""
     print(f"  PINNED  {result['node_id']}  lines {lines}  sha {sha}{auto}")
+    if not result.get("lines_hash"):
+        print("  (no lines hash: source not found, binary or not UTF-8; "
+              "check-stale checks the whole file)")
 
 
 def cmd_compact(args):
@@ -3845,7 +3849,11 @@ def main():
         description="Check IN nodes for source file staleness. A node pinned "
                     "to lines (pin-lines) is stale only when the text of those "
                     "lines changed; text that stands at other lines now is "
-                    "reported as MOVED and does not count as stale.")
+                    "reported as MOVED and does not count as stale. A pin made "
+                    "before lines hashes existed is checked against the whole "
+                    "file until it has one; --git reads its pinned text from "
+                    "the pinned commit and stores the hash, so both ways then "
+                    "agree. Binary or non-UTF-8 files are checked whole.")
     p.add_argument("--upgrade-hashes", action="store_true",
                    help="Upgrade truncated hashes to full length in place, and store "
                         "a lines hash for nodes pinned to lines whose file is unchanged")
