@@ -408,7 +408,7 @@ class Network:
                 })
 
         # Sort: least entrenched first (retract speculative assumptions first)
-        candidates.sort(key=lambda c: c["entrenchment"])
+        candidates.sort(key=lambda c: (c["entrenchment"], c["premise"]))
         return candidates
 
     def add_nogood(self, node_ids: list[str]) -> list[str]:
@@ -1110,7 +1110,7 @@ class Network:
         cause: dict[str, str] = {}
 
         def enqueue_dependents(node_id: str, g: int) -> None:
-            for dep_id in nodes[node_id].dependents:
+            for dep_id in sorted(nodes[node_id].dependents):
                 if dep_id in generation:
                     continue
                 if dep_id not in nodes:
@@ -1168,7 +1168,7 @@ class Network:
         region: list[str] = []
         members: set[str] = set()
         seed_set = {s for s in seeds if s in self.nodes}
-        stack = list(seed_set)
+        stack = sorted(seed_set, reverse=True)
         while stack:
             nid = stack.pop()
             if nid in members:
@@ -1177,8 +1177,8 @@ class Network:
             region.append(nid)
             if nid not in seed_set and self.nodes[nid].metadata.get("_retracted"):
                 continue
-            stack.extend(d for d in self.nodes[nid].dependents
-                         if d in self.nodes and d not in members)
+            stack.extend(sorted((d for d in self.nodes[nid].dependents
+                                 if d in self.nodes and d not in members), reverse=True))
         for component in self._components(region, members):
             self._label_component(component, initial)
 
@@ -1186,7 +1186,7 @@ class Network:
         node = self.nodes[node_id]
         if node.metadata.get("_retracted"):
             return []
-        return [d for d in node.dependents if d in members]
+        return sorted(d for d in node.dependents if d in members)
 
     def _components(self, region: list[str], members: set[str]) -> list[list[str]]:
         """Strongly connected components of the region (Tarjan, without
@@ -1266,7 +1266,7 @@ class Network:
                 node.truth_value = value
 
         variables = []
-        for nid in component:
+        for nid in sorted(component):
             node = self.nodes[nid]
             if node.metadata.get("_retracted"):
                 set_value(nid, "OUT")
@@ -1334,7 +1334,7 @@ class Network:
                 node = self.nodes[v]
                 if node.truth_value == start and self._compute_truth(node) == direction:
                     node.truth_value = direction
-                    queue.extend(d for d in node.dependents
+                    queue.extend(d for d in sorted(node.dependents)
                                  if d in inside and self.nodes[d].truth_value == start)
         solution = {v: self.nodes[v].truth_value for v in variables}
         for v in variables:
@@ -1394,7 +1394,7 @@ class Network:
         for v in variables:
             for r in refs[v]:
                 dependents_inside[r] += 1
-        queue = deque(variables)
+        queue = deque(sorted(variables))
         queued = set(variables)
         # Re-evaluation is a cheap first attempt, not the search: it gets a
         # few evaluations per node, so that an odd cycle, on which it never
@@ -1408,7 +1408,7 @@ class Network:
             value = self._compute_truth(nodes[v])
             if value != nodes[v].truth_value:
                 nodes[v].truth_value = value
-                for d in nodes[v].dependents:
+                for d in sorted(nodes[v].dependents):
                     if d in present and d not in queued:
                         queued.add(d)
                         queue.append(d)
