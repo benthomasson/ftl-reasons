@@ -1238,7 +1238,7 @@ def cmd_stamp_links(args):
     _require_sqlite(args, "stamp-links")
     try:
         result = api.stamp_links(db_path=args.db, from_export=args.from_export)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     if args.from_export:
