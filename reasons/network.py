@@ -842,31 +842,43 @@ class Network:
                 j.link_hashes[link_id] = new
         return written
 
+    def _flagging_first(self, link_id: str, candidates: list[str]) -> str:
+        """Choose among fingerprints recorded for one link.
+
+        The one that no longer matches the node's current text wins, else
+        the first: an export or a replaced list cannot tell a review from a
+        fill-missing stamp, so a fingerprint that flags is replaced only by
+        review-link in the store that holds it.
+        """
+        from .merkle import compute_text_hash
+        current = compute_text_hash(self.nodes[link_id].text)
+        for h in candidates:
+            if h != current:
+                return h
+        return candidates[0]
+
     def _carry_links(self, old: list, new: list) -> None:
         """Carry fingerprints from a replaced justification list to its successor.
 
-        A fingerprint is replaced only by review-link: when a node's
-        justifications are replaced (sync-agent, merge), each link id of the
-        new list that has no fingerprint of its own takes the one recorded
-        for the same id in the old list, so a link to a node whose text
-        changed stays suspect whatever else the replacement changed. When
-        old justifications disagree, a fingerprint that no longer matches
-        the node's current text wins. Links never seen before are left for
-        _stamp_links to fill.
+        When a node's justifications are replaced (sync-agent, merge), each
+        link of the new list takes, among its own fingerprint (theirs, in a
+        merge) and those recorded for the same id in the old list, the one
+        chosen by _flagging_first, so a link to a node whose text changed
+        stays suspect whatever else the replacement changed. Links never
+        seen before are left for _stamp_links to fill.
         """
-        from .merkle import compute_text_hash
-        held: dict[str, str] = {}
+        held: dict[str, list[str]] = {}
         for j in old:
             for link_id, h in j.link_hashes.items():
-                if link_id not in self.nodes:
-                    continue
-                current = compute_text_hash(self.nodes[link_id].text)
-                if link_id not in held or (held[link_id] == current and h != current):
-                    held[link_id] = h
+                held.setdefault(link_id, []).append(h)
         for j in new:
             for link_id in dict.fromkeys(list(j.antecedents) + list(j.outlist)):
-                if link_id not in j.link_hashes and link_id in held:
-                    j.link_hashes[link_id] = held[link_id]
+                if link_id not in self.nodes:
+                    continue
+                own = [j.link_hashes[link_id]] if link_id in j.link_hashes else []
+                candidates = own + held.get(link_id, [])
+                if candidates:
+                    j.link_hashes[link_id] = self._flagging_first(link_id, candidates)
 
     def carry_links_from(self, old_nodes: dict) -> dict:
         """Take fingerprints from an earlier export of a rebuilt store.
