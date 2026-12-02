@@ -579,3 +579,21 @@ class TestRetractedNodeUnderJustificationEdits:
         net.nodes["d"].metadata["_retracted"] = True
         assert "d" in net.recompute_all()
         assert net.nodes["d"].truth_value == "OUT"
+
+    def test_retracted_node_has_no_stale_supporting_index(self):
+        """d: (p) or (q), supported by its newest valid justification
+        (index 1). Retract d, remove justification 0: the supporting index
+        must not point past the one justification left, or hashing a node
+        that rests on d fails."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("q", "Q")
+        net.add_node("d", "D", justifications=[
+            Justification(type="SL", antecedents=["p"]),
+            Justification(type="SL", antecedents=["q"]),
+        ])
+        net.retract("d")
+        net.remove_justification("d", 0)
+        assert net.nodes["d"].supporting_justification is None
+        net.add_node("e", "E", justifications=[Justification(type="SL", antecedents=["d"])])
+        assert net.nodes["e"].truth_value == "OUT"
