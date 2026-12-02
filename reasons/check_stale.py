@@ -207,10 +207,13 @@ def check_stale(
     git_aware the whole file decides for it, as before, until
     upgrade_hashes=True stores one (only when the file is unchanged).
     With git_aware=True and a pinned_sha, the pinned text is read from
-    the file as it stood at pinned_sha (``git show``), its hash is
-    stored, and the node is judged as above; so the two paths give the
-    same verdict once a lines hash exists, and for an older pin they
-    differ only in that the hash path checks the whole file. A file or
+    the file as it stood at pinned_sha (``git show``); where it stands
+    at the pinned numbers now, the node is fresh and that hash is
+    stored. Otherwise nothing is stored and the whole file decides, as
+    before, because an older pin's numbers may refer to a file newer
+    than pinned_sha. So the two paths give the same verdict once a
+    lines hash exists; for an older pin --git differs from the hash
+    path only in reading unchanged lines as fresh. A file or
     pinned version that is binary or not UTF-8, or shorter than the
     pinned range, gets no lines hash: the whole file decides.
 
@@ -250,12 +253,19 @@ def check_stale(
 
         if git_aware and pinned_sha:
             if pinned:
-                if not lines_hash:
-                    lines_hash = git_pinned_lines_hash(path, pinned_sha, *pinned)
-                    if lines_hash:
-                        node.metadata["pinned_lines_hash"] = lines_hash
-                verdict = (locate_pinned_lines(path, *pinned, lines_hash)
-                           if lines_hash else None)
+                if lines_hash:
+                    verdict = locate_pinned_lines(path, *pinned, lines_hash)
+                else:
+                    # An older pin: its numbers may refer to a file newer
+                    # than pinned_sha, so the text read from pinned_sha is
+                    # trusted only where it stands at those numbers now.
+                    old_hash = git_pinned_lines_hash(path, pinned_sha, *pinned)
+                    verdict = (locate_pinned_lines(path, *pinned, old_hash)
+                               if old_hash else None)
+                    if verdict is not None and verdict["status"] == "fresh":
+                        node.metadata["pinned_lines_hash"] = old_hash
+                    else:
+                        verdict = None
                 if verdict is not None and verdict["status"] == "fresh":
                     new_sha = get_file_commit_sha(path)
                     if new_sha and new_sha != pinned_sha:
@@ -267,8 +277,9 @@ def check_stale(
                 if verdict is not None:
                     results.append(_pinned_result(nid, node, path, pinned, verdict))
                     continue
-                # No lines hash to be had (git error, binary or non-UTF-8
-                # text, range past the end): the whole file decides below.
+                # An older pin not read fresh, or no lines hash to be had
+                # (git error, binary or non-UTF-8 text, range past the
+                # end): the whole file decides below, as before.
             elif not file_changed_since(path, pinned_sha):
                 continue
 

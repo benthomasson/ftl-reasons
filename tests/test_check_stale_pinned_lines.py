@@ -261,7 +261,7 @@ class TestGitLineMapping:
         _write(repo / "source.md", ["new"] + _lines(10))
         assert not file_lines_changed_since(repo / "source.md", sha, 3, 4)
 
-    def test_git_path_without_lines_hash_reports_moved(self, repo):
+    def test_git_path_without_lines_hash_moved_is_stale_as_before(self, repo):
         net = Network()
         net.add_node("n", "claim", source="source.md",
                      source_hash=hash_file(repo / "source.md"))
@@ -270,8 +270,9 @@ class TestGitLineMapping:
         _write(repo / "source.md", ["new a", "new b"] + _lines(10))
         _commit(repo)
         results, upgraded, bumped = check_stale(net, db_dir=repo, git_aware=True)
-        assert [(r["reason"], r["new_lines"]) for r in results] == [
-            ("lines_moved", "5-6")]
+        # Not fresh at the pinned numbers: nothing stored, the whole file decides.
+        assert [r["reason"] for r in results] == ["content_changed"]
+        assert "pinned_lines_hash" not in net.nodes["n"].metadata
         assert bumped == 0
 
     def test_git_path_bumps_sha_and_backfills_lines_hash(self, repo):
@@ -376,10 +377,13 @@ def _lines_with(change):
 
 
 @pytest.mark.parametrize("edit", sorted(EDITS))
-def test_git_path_without_lines_hash_agrees_with_hash_path(tmp_path, edit):
-    """--git on a pin with no lines hash gives the verdict the hash path
-    gives with one, and stores the pinned text's hash."""
+def test_git_path_without_lines_hash_agrees_on_fresh_only(tmp_path, edit):
+    """--git on a pin with no lines hash stores the pinned text's hash and
+    reads the node fresh exactly where the hash path with a lines hash
+    reads it fresh; otherwise it stores nothing and the whole file
+    decides, as before."""
     verdicts = {}
+    stored = None
     for mode in ("hash", "git-legacy"):
         repo = tmp_path / mode
         repo.mkdir()
@@ -393,10 +397,29 @@ def test_git_path_without_lines_hash_agrees_with_hash_path(tmp_path, edit):
         _commit(repo)
         verdicts[mode] = _verdict(_check(net, repo, git_aware=(mode != "hash")))
         if mode == "git-legacy":
-            _git(repo, "show", "HEAD~1:source.md")
-            assert net.nodes["n"].metadata["pinned_lines_hash"] == hashlib.sha256(
-                b"line 3\nline 4").hexdigest()
-    assert verdicts["hash"] == verdicts["git-legacy"]
+            stored = net.nodes["n"].metadata.get("pinned_lines_hash")
+    if verdicts["hash"] == ("fresh",):
+        assert verdicts["git-legacy"] == ("fresh",)
+        assert stored == hashlib.sha256(b"line 3\nline 4").hexdigest()
+    else:
+        assert verdicts["git-legacy"] == ("content_changed", None)
+        assert stored is None
+
+
+def test_git_path_pin_numbered_after_its_commit_stores_nothing(repo):
+    """A pin whose numbers refer to a file newer than pinned_sha (pin-lines
+    run on an already pinned node under an earlier version)."""
+    net = Network()
+    net.add_node("n", "claim about line 3 and 4", source="source.md",
+                 source_hash=hash_file(repo / "source.md"))
+    net.nodes["n"].metadata["pinned_sha"] = _head(repo)
+    _write(repo / "source.md", ["new a", "new b"] + _lines(10))
+    _commit(repo, "top")
+    net.nodes["n"].metadata["pinned_lines"] = "5-6"  # now "line 3", "line 4"
+    results, upgraded, bumped = check_stale(net, db_dir=repo, git_aware=True)
+    assert _verdict(results) == ("content_changed", None)
+    assert "pinned_lines_hash" not in net.nodes["n"].metadata
+    assert bumped == 0
 
 
 def test_git_path_final_newline_added_is_fresh(repo):
