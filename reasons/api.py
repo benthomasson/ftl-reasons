@@ -2257,6 +2257,30 @@ def _restore_retraction(net, nid: str, ndata: dict) -> None:
         node.retracted_at = ""
 
 
+def _restore_exported_labelling(net, nodes_data: dict) -> None:
+    """Restore the exported labelling of the nodes an import added
+    (nodes_data) once every node is imported; the PostgreSQL import uses it
+    too.
+
+    A node on a cycle is added before what it rests on, so the value it
+    takes then can differ from the exported one, which may be one of
+    several labellings a cycle through an outlist admits. Restore the
+    exported values of those derived nodes that are not retracted and label
+    the network again: a labelling that is consistent and founded is kept,
+    so such an export comes back as it was; a cycle an earlier version let
+    hold itself IN is labelled from the definition."""
+    restored = False
+    for nid, ndata in nodes_data.items():
+        node = net.nodes.get(nid)
+        value = ndata.get("truth_value")
+        if (node is not None and node.justifications and value in ("IN", "OUT")
+                and node.truth_value != value and not node.metadata.get("_retracted")):
+            node.truth_value = value
+            restored = True
+    if restored:
+        net.recompute_all()
+
+
 def import_json(json_file: str, db_path: str = DEFAULT_DB,
                 pg_conninfo=None, domain_id=None) -> dict:
     """Import a network from a JSON file (produced by export).
@@ -2387,27 +2411,10 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                 break
             remaining = next_remaining
 
-        # A node on a cycle is added before what it rests on, so the value it
-        # takes then can differ from the exported one, which may be one of
-        # several labellings a cycle through an outlist admits. Restore the
-        # exported values of derived nodes this import added that are not
-        # retracted and label the network again: a labelling that is
-        # consistent and founded is kept, so such an export comes back as it
-        # was; a cycle an earlier version let hold itself IN is labelled from
-        # the definition. A node the store held keeps its value, as it would
-        # if the export did not hold it.
-        restored = False
-        for nid, ndata in data.get("nodes", {}).items():
-            if nid not in imported:
-                continue
-            node = net.nodes.get(nid)
-            value = ndata.get("truth_value")
-            if (node is not None and node.justifications and value in ("IN", "OUT")
-                    and node.truth_value != value and not node.metadata.get("_retracted")):
-                node.truth_value = value
-                restored = True
-        if restored:
-            net.recompute_all()
+        # A node the store held keeps its value, as it would if the export
+        # did not hold it.
+        _restore_exported_labelling(
+            net, {nid: d for nid, d in data.get("nodes", {}).items() if nid in imported})
 
         # Import nogoods
 
