@@ -10,10 +10,12 @@ after each step, independently of the network's propagation.
 
 Only the standard library is used: random with fixed seeds. A failure
 prints its seed and the shortest operation list found by dropping
-operations one at a time.
+operations one at a time. REASONS_PROPERTY_SEEDS raises the number of
+seeds for a longer run, e.g. REASONS_PROPERTY_SEEDS=5000.
 """
 
 import copy
+import os
 import random
 
 import pytest
@@ -22,7 +24,7 @@ from reasons import Justification
 from reasons.network import Network
 from reasons.storage import Storage
 
-N_SEEDS = 300
+N_SEEDS = int(os.environ.get("REASONS_PROPERTY_SEEDS", "300"))
 N_OPS = 40
 
 
