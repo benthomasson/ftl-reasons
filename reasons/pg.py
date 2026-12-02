@@ -104,16 +104,37 @@ def _timestamp(value):
 
 
 class _Dependents(set):
-    """A node's dependents; iterating them asks the store to read them all
-    with the next node it reads, so a propagation reads in batches."""
+    """A node's dependents, read from the store when first used (only the
+    nodes whose change is propagated need them); iterating them asks the
+    store to read them all with the next node it reads, so a propagation
+    reads in batches."""
 
-    def __init__(self, ids, store):
-        super().__init__(ids)
+    def __init__(self, store, node_id, ids=None):
+        super().__init__(ids or ())
         self._store = store
+        self._node_id = node_id
+        self._read = ids is not None
+
+    def _ensure(self):
+        if not self._read:
+            self._read = True
+            set.update(self, self._store.dependents_of(self._node_id))
 
     def __iter__(self):
+        self._ensure()
         self._store.want(set.__iter__(self))
         return set.__iter__(self)
+
+    def __len__(self):
+        self._ensure()
+        return set.__len__(self)
+
+    def __bool__(self):
+        return len(self) > 0
+
+    def __contains__(self, node_id):
+        self._ensure()
+        return set.__contains__(self, node_id)
 
 
 class _StoredNodes:
@@ -195,25 +216,20 @@ class _StoredNodes:
                 for ref in (*ants, *outs):
                     if ref in dependents:
                         dependents[ref].add(nid)
-        if ids is not None:
-            self.cur.execute(
-                "SELECT node_id, antecedents, outlist FROM rms_justifications "
-                "WHERE domain_id = %s AND (antecedents ?| %s::text[] OR outlist ?| %s::text[])",
-                (pid, names, names))
-            for dependent, ants, outs in self.cur.fetchall():
-                if isinstance(ants, str):
-                    ants = json.loads(ants)
-                if isinstance(outs, str):
-                    outs = json.loads(outs)
-                for ref in (*ants, *outs):
-                    if ref in dependents:
-                        dependents[ref].add(dependent)
         for nid, node in new.items():
-            node.dependents = _Dependents(dependents[nid], self)
+            node.dependents = _Dependents(self, nid, dependents[nid] if ids is None else None)
             self.loaded[nid] = node
         if ids is None:
             self.complete = True
             self.wanted.clear()
+
+    def dependents_of(self, node_id):
+        """The nodes whose justifications name node_id."""
+        self.cur.execute(
+            "SELECT DISTINCT node_id FROM rms_justifications "
+            "WHERE domain_id = %s AND (antecedents ? %s OR outlist ? %s)",
+            (self.domain_id, node_id, node_id))
+        return {row[0] for row in self.cur.fetchall()}
 
     def __getitem__(self, node_id):
         if node_id not in self.loaded:
@@ -2456,6 +2472,7 @@ class PgApi:
             # As the SQLite import: restore the exported labelling of cycles.
             from .api import _restore_exported_labelling
             net = self._network(cur)
+            net.nodes.values()  # one read of the domain instead of one per node
             _restore_exported_labelling(net, data.get("nodes", {}))
             net.write()
 
