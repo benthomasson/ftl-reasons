@@ -24,7 +24,7 @@ from reasons import Justification
 from reasons.network import Network
 from reasons.storage import Storage
 
-N_SEEDS = int(os.environ.get("REASONS_PROPERTY_SEEDS", "300"))
+N_SEEDS = int(os.environ.get("REASONS_PROPERTY_SEEDS", "1000"))
 N_OPS = 40
 
 
