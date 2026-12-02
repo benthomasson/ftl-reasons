@@ -3103,8 +3103,9 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
     format as lookup_beliefs on a flat beliefs.md file.
 
     Nodes whose id the query names (the id itself, the id ignoring case,
-    then a run of its hyphen-separated parts, as ``d4`` names ``reg-d4``)
-    come first; the other matches follow in id order.
+    then a run of its hyphen- or colon-separated parts, as ``d4`` names
+    ``reg-d4`` and ``reg-d4`` names ``ns:reg-d4``) come first; the other
+    matches follow in id order.
 
     Args:
         query: search terms (all must appear, case-insensitive)
@@ -3113,8 +3114,10 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
         include_out: if False (default), exclude OUT beliefs from results
         format: "full" (default) or "names-only" for bare IDs
         out_hidden: if a list is given and include_out is False, the ids
-            of visible OUT nodes that match all terms or are named by the
-            query are appended to it (SQLite backend only)
+            of the OUT nodes the same query matches with include_out=True
+            are appended to it (all matches, before the 20-row cut);
+            nothing when the query has no term of two or more characters,
+            since such a query matches every node (SQLite backend only)
 
     Returns: formatted string with matching beliefs (full blocks)
     """
@@ -3129,15 +3132,11 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
         if not query_terms:
             query_terms = [t.lower() for t in raw_terms if len(t) > 1]
 
-        # Build searchable blocks for all eligible nodes
-        blocks = []
-        out_blocks = []
+        # Build searchable blocks for all visible nodes
+        all_blocks = []
         for nid, node in sorted(net.nodes.items()):
             if visible_to is not None and not _is_visible(node, visible_to):
                 continue
-            target = blocks
-            if not include_out and node.truth_value == "OUT":
-                target = out_blocks
             block_parts = [nid, node.text]
             if node.source:
                 block_parts.append(node.source)
@@ -3149,45 +3148,48 @@ def lookup(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
                 block_parts.extend(j.antecedents)
             for dep_id in node.dependents:
                 block_parts.append(dep_id)
-            target.append((node, " ".join(block_parts).lower()))
+            all_blocks.append((node, " ".join(block_parts).lower()))
 
-        def _match(terms):
-            return [node for node, block in blocks
-                    if all(t in block for t in terms)]
+        def _find(with_out):
+            blocks = [(node, block) for node, block in all_blocks
+                      if with_out or node.truth_value != "OUT"]
 
-        _note_out_hidden(out_hidden, [
-            node.id for node, block in out_blocks
-            if all(t in block for t in query_terms)
-            or _id_match_rank(node.id, query) is not None
-        ])
+            def _match(terms):
+                return [node for node, block in blocks
+                        if all(t in block for t in terms)]
 
-        named = sorted(
-            ((rank, node.id, node) for node, _ in blocks
-             if (rank := _id_match_rank(node.id, query)) is not None),
-            key=lambda item: item[:2],
-        )
-        named_nodes = [node for _, _, node in named]
+            named = sorted(
+                ((rank, node.id, node) for node, _ in blocks
+                 if (rank := _id_match_rank(node.id, query)) is not None),
+                key=lambda item: item[:2],
+            )
+            named_nodes = [node for _, _, node in named]
 
-        matches = _match(query_terms)
+            matches = _match(query_terms)
 
-        # Progressive relaxation: drop terms until we find results
-        _MAX_RELAXATION = 50
-        if not matches and len(query_terms) > 2:
-            min_terms = max(1, len(query_terms) // 2)
-            budget = _MAX_RELAXATION
-            for n in range(len(query_terms) - 1, min_terms - 1, -1):
-                for combo in combinations(query_terms, n):
-                    budget -= 1
-                    if budget < 0:
+            # Progressive relaxation: drop terms until we find results
+            _MAX_RELAXATION = 50
+            if not matches and len(query_terms) > 2:
+                min_terms = max(1, len(query_terms) // 2)
+                budget = _MAX_RELAXATION
+                for n in range(len(query_terms) - 1, min_terms - 1, -1):
+                    for combo in combinations(query_terms, n):
+                        budget -= 1
+                        if budget < 0:
+                            break
+                        matches = _match(list(combo))
+                        if matches:
+                            break
+                    if matches or budget < 0:
                         break
-                    matches = _match(list(combo))
-                    if matches:
-                        break
-                if matches or budget < 0:
-                    break
 
-        named_ids = {node.id for node in named_nodes}
-        matches = named_nodes + [node for node in matches if node.id not in named_ids]
+            named_ids = {node.id for node in named_nodes}
+            return named_nodes + [node for node in matches if node.id not in named_ids]
+
+        matches = _find(include_out)
+        if out_hidden is not None and not include_out and query_terms:
+            _note_out_hidden(out_hidden, [node.id for node in _find(True)
+                                          if node.truth_value == "OUT"])
 
         if not matches:
             return f"No beliefs found matching '{query}'"
@@ -3250,9 +3252,11 @@ def search(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
         offset: number of matched results to skip (default: 0)
         regex: if True, treat query as a regex pattern instead of FTS5 search
         out_hidden: if a list is given and include_out is False, the ids of
-            OUT nodes that matched and passed the other filters (namespace,
-            visibility, tags) but were left out are appended to it
-            (SQLite backend only)
+            the OUT nodes the same query returns with include_out=True
+            (after the namespace, visibility and tag filters, before
+            limit and offset) are appended to it; nothing for a query
+            without word characters unless regex is set (SQLite backend
+            only)
 
     Returns: formatted string with matched nodes and neighbors
     """
@@ -3300,7 +3304,7 @@ def search(query: str, visible_to: list[str] | None = None, db_path: str = DEFAU
         if not include_out:
             out_ids = [nid for nid in matched_ids
                        if nid in net.nodes and net.nodes[nid].truth_value == "OUT"]
-            if out_ids and out_hidden is not None:
+            if out_ids and out_hidden is not None and (regex or re.search(r"\w", query)):
                 _note_out_hidden(out_hidden, _filter(out_ids))
             matched_ids = [nid for nid in matched_ids
                            if nid in net.nodes and net.nodes[nid].truth_value != "OUT"]
