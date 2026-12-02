@@ -380,10 +380,20 @@ class PgApi:
         method that writes a domain's rows opens each of its transactions
         with it: a row written before the lock is a row a holder of the
         lock may wait for while this transaction waits for the lock, which
-        PostgreSQL ends by aborting one of the two as a deadlock."""
-        with self.conn.cursor() as cur:
-            self._lock(cur)
-            yield cur
+        PostgreSQL ends by aborting one of the two as a deadlock.
+
+        An exception raised inside rolls the transaction back, releasing
+        the lock, and propagates: a method that refuses after it took the
+        lock must not leave the connection in a transaction that holds it
+        (a PgApi made on a caller's connection rolls that back as well)."""
+        try:
+            with self.conn.cursor() as cur:
+                self._lock(cur)
+                yield cur
+        except BaseException:
+            if not self.conn.closed:
+                self.conn.rollback()
+            raise
 
     def _network(self, cur, lock=True):
         """The in-memory network's propagation over this domain (see
