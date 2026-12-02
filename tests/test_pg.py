@@ -803,9 +803,18 @@ class TestCompact:
     def test_compact_out_nodes(self, pg_api):
         pg_api.add_node("a", "Alpha premise")
         pg_api.retract_node("a", reason="obsolete")
-        result = pg_api.compact()
+        result = pg_api.compact(include_out=True)
         assert "## OUT (retracted)" in result
         assert "obsolete" in result
+
+    def test_compact_default_excludes_out_nodes(self, pg_api):
+        pg_api.add_node("active", "Active belief")
+        pg_api.add_node("retracted", "Retracted belief")
+        pg_api.retract_node("retracted", reason="obsolete")
+        result = pg_api.compact()
+        assert "active" in result
+        assert "retracted" not in result
+        assert "OUT (retracted)" not in result
 
     def test_compact_budget(self, pg_api):
         for i in range(20):
@@ -834,12 +843,15 @@ class TestCompact:
         pg_api.add_node("public", "Public belief")
         pg_api.add_node("secret", "Secret belief", access_tags=["admin"])
         pg_api.add_nogood(["public", "secret"])
+        # Recording the nogood retracts one of its nodes, so OUT nodes are
+        # included to keep both visible to a reader with access.
         # Nogood references a secret node — should be hidden from non-admin
-        result = pg_api.compact(budget=5000, visible_to=["user"])
+        result = pg_api.compact(budget=5000, visible_to=["user"], include_out=True)
         assert "Nogoods" not in result
         assert "nogood-public-secret" not in result
         # Admin can see the nogood
-        result_admin = pg_api.compact(budget=5000, visible_to=["admin"])
+        result_admin = pg_api.compact(budget=5000, visible_to=["admin"],
+                                      include_out=True)
         assert "## Nogoods" in result_admin
         assert "nogood-public-secret" in result_admin
 
