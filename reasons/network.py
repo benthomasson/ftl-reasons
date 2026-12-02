@@ -925,37 +925,105 @@ class Network:
         return list(all_changed)
 
     def _propagate(self, changed_id: str) -> list[str]:
-        """BFS propagation of truth value changes through dependents."""
-        changed = []
-        queue = deque([changed_id])
-        visited = {changed_id}
+        """Re-evaluate the dependents of a changed node until nothing changes.
 
-        while queue:
-            current_id = queue.popleft()
-            current = self.nodes[current_id]
+        A work-list in rounds. Every time a node's value changes, each of
+        its dependents (nodes that name it as an antecedent or in an
+        outlist) is queued again, also when it was evaluated before in
+        this pass. A round lets nodes change in one direction only (to the
+        value changed_id took first, then alternating); a node whose
+        justifications call for the other value waits for the next round.
 
-            for dep_id in current.dependents:
-                if dep_id in visited:
-                    continue
+        Termination, for a network where no cycle passes through an
+        outlist: inside one round no node changes twice. Let d(n) be the
+        largest number of outlist references on a path from changed_id to
+        n (finite, since no cycle holds one). Nodes with d(n) = d are final
+        after round 2d + 2, by induction on d: their inputs of smaller d
+        are final after round 2d, and among themselves they refer to each
+        other through antecedents only, so a change in a round's direction
+        can neither be undone in that round nor ask for the other value,
+        and one round of each direction settles them. A path meets each
+        node with an outlist at most once, so d(n) <= K, the number of
+        nodes with an outlist, and the pass ends within 2K + 2 rounds.
+        A cycle through an outlist can have no consistent value; a pass
+        that has run 2K + 2 rounds (and at least 8) with nodes still
+        unsettled stops and logs a warning naming them.
 
-                if dep_id not in self.nodes:
-                    self._log("warn", dep_id, f"dangling dependent of {current_id}")
-                    continue
+        Returns the nodes whose value differs from the one they had when
+        the pass began, in the order they first changed.
+        """
+        queue: deque[str] = deque()
+        queued: set[str] = set()
+        waiting: dict[str, None] = {}  # ordered set for the next round
+        first_value: dict[str, str] = {}
+        direction = self.nodes[changed_id].truth_value
+        rounds = 1
+        round_bound = None
+
+        def enqueue(node_id: str) -> None:
+            if node_id not in queued:
+                queued.add(node_id)
+                queue.append(node_id)
+
+        def enqueue_dependents(node_id: str) -> None:
+            for next_id in self.nodes[node_id].dependents:
+                if next_id not in self.nodes:
+                    self._log("warn", next_id, f"dangling dependent of {node_id}")
+                else:
+                    enqueue(next_id)
+
+        enqueue_dependents(changed_id)
+        while True:
+            while queue:
+                dep_id = queue.popleft()
+                queued.discard(dep_id)
 
                 dep = self.nodes[dep_id]
                 if dep.metadata.get("_retracted"):
                     continue
+
                 old_value = dep.truth_value
                 new_value = self._compute_truth(dep)
+                if new_value == old_value:
+                    continue
+                if new_value != direction:
+                    waiting[dep_id] = None
+                    continue
 
-                if old_value != new_value:
-                    dep.truth_value = new_value
-                    changed.append(dep_id)
-                    self._log("propagate", dep_id, new_value)
-                    visited.add(dep_id)
-                    queue.append(dep_id)
+                dep.truth_value = new_value
+                first_value.setdefault(dep_id, old_value)
+                self._log("propagate", dep_id, new_value)
+                enqueue_dependents(dep_id)
 
-        return changed
+            if not waiting:
+                break
+            rounds += 1
+            # Counting K scans the whole network, so it waits until a pass
+            # has run more rounds than outlists usually ask for; stopping
+            # later than 2K + 2 only costs time, never a correct value.
+            if rounds > 8:
+                if round_bound is None:
+                    round_bound = 2 * sum(
+                        1 for n in self.nodes.values()
+                        if any(j.outlist for j in n.justifications)
+                    ) + 2
+                if rounds > round_bound:
+                    unsettled = ", ".join(waiting)
+                    self._log(
+                        "warn", changed_id,
+                        f"propagation stopped after {rounds - 1} rounds, values do not "
+                        f"settle (a cycle through an outlist): {unsettled}",
+                    )
+                    break
+            direction = "IN" if direction == "OUT" else "OUT"
+            for dep_id in waiting:
+                enqueue(dep_id)
+            waiting = {}
+
+        # changed_id is reported by the caller; it is met again only
+        # through a cycle.
+        return [nid for nid, value in first_value.items()
+                if nid != changed_id and self.nodes[nid].truth_value != value]
 
     def _compute_truth(self, node: Node) -> str:
         """Compute truth value from justifications.

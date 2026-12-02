@@ -460,3 +460,64 @@ class TestDanglingDependents:
         assert len(warnings) == 1
         assert warnings[0]["target"] == "ghost"
         assert "dangling" in warnings[0]["value"]
+
+
+class TestPropagationReachesAFixedPoint:
+    """A node is evaluated again whenever something it rests on changes,
+    also later in the same propagation."""
+
+    def test_node_reevaluated_after_a_longer_path_changes(self):
+        """p, q premises; b: p; a: b; x: (a) or (q unless p). Retract p,
+        then assert p: x is first reached from p directly (OUT, since p is
+        IN and a not yet), and must come back IN once a is restored."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("q", "Q")
+        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["b"])])
+        net.add_node("x", "X", justifications=[
+            Justification(type="SL", antecedents=["a"]),
+            Justification(type="SL", antecedents=["q"], outlist=["p"]),
+        ])
+        net.retract("p")
+        assert net.nodes["x"].truth_value == "IN"  # by (q unless p)
+        changed = net.assert_node("p")
+        assert net.nodes["a"].truth_value == "IN"
+        assert net.nodes["x"].truth_value == "IN"
+        assert "x" not in changed  # IN before and after the pass
+
+    def test_cycle_of_antecedents_settles(self):
+        """A cycle through antecedents only (n4 -> n6 -> n7 -> n4) entered
+        from several sides at once: propagation that lets a node change in
+        both directions in one pass can circulate a stale IN around such a
+        cycle; the pass must end at values the definition agrees with."""
+        net = Network()
+        sl = lambda ants, outs=(): Justification(type="SL", antecedents=list(ants), outlist=list(outs))
+        net.add_node("n0", "t")
+        net.add_node("n1", "t", justifications=[sl(["n0"])])
+        net.add_node("n2", "t")
+        net.add_node("n3", "t")
+        net.retract("n3")
+        net.add_node("n4", "t", justifications=[sl(["n2"], ["n1", "n0"])])
+        net.retract("n0")
+        net.add_node("n6", "t", justifications=[sl(["n2", "n1", "n3"]), sl(["n4"])])
+        net.add_node("n7", "t", justifications=[sl(["n6", "n2", "n1"]), sl(["n3", "n6", "n0"])])
+        net.add_node("n8", "t")
+        net.add_justification("n4", sl(["n8", "n2", "n7"]))
+        net.assert_node("n0")
+        for nid, node in net.nodes.items():
+            if node.justifications and not node.metadata.get("_retracted"):
+                assert node.truth_value == net._compute_truth(node), nid
+        assert not [e for e in net.log if e["action"] == "warn"]
+
+    def test_cycle_through_an_outlist_stops_with_a_warning(self):
+        """a: (p unless b); b: (a). No value of a satisfies the definition;
+        propagation stops after a bounded number of rounds and logs it."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["a"])])
+        net.add_justification("a", Justification(type="SL", antecedents=["p"], outlist=["b"]))
+        net.remove_justification("a", 0)
+        warnings = [e for e in net.log if e["action"] == "warn"]
+        assert warnings and "do not settle" in warnings[-1]["value"]
