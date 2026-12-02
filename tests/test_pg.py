@@ -835,9 +835,19 @@ class TestCompact:
         pg_api.add_node("a", "Alpha")
         pg_api.add_node("b", "Beta")
         pg_api.add_nogood(["a", "b"])
-        result = pg_api.compact(budget=5000)
+        result = pg_api.compact(budget=5000, include_out=True)
         assert "## Nogoods" in result
         assert "nogood-a-b" in result
+
+    def test_compact_default_hides_nogood_with_out_node(self, pg_api):
+        pg_api.add_node("a", "Alpha")
+        pg_api.add_node("b", "Beta")
+        # Recording the nogood retracts one of its nodes.
+        pg_api.add_nogood(["a", "b"])
+        result = pg_api.compact(budget=5000)
+        assert "0 nogoods" in result
+        assert "Nogoods" not in result
+        assert "nogood-a-b" not in result
 
     def test_compact_nogoods_filtered_by_visible_to(self, pg_api):
         pg_api.add_node("public", "Public belief")
