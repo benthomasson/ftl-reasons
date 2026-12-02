@@ -756,7 +756,11 @@ def assert_node(node_id: str, db_path: str = DEFAULT_DB,
                 pg_conninfo=None, domain_id=None) -> dict:
     """Assert a node and cascade restoration.
 
-    Returns: {"changed": list[str], "went_out": list[str], "went_in": list[str]}
+    Ends the node's retraction: a premise goes IN, a derived node takes the
+    value its justifications give.
+
+    Returns: {"changed": list[str], "went_out": list[str], "went_in": list[str],
+              "truth_value": str}
     """
     if pg_conninfo:
         return _pg_dispatch(pg_conninfo, domain_id, "assert_node",
@@ -767,7 +771,8 @@ def assert_node(node_id: str, db_path: str = DEFAULT_DB,
         changed = net.assert_node(node_id)
         went_out = [nid for nid in changed if before.get(nid) == "IN" and net.nodes[nid].truth_value == "OUT"]
         went_in = [nid for nid in changed if before.get(nid) == "OUT" and net.nodes[nid].truth_value == "IN"]
-        return {"changed": changed, "went_out": went_out, "went_in": went_in}
+        return {"changed": changed, "went_out": went_out, "went_in": went_in,
+                "truth_value": net.nodes[node_id].truth_value}
 
 
 def propagate(db_path: str = DEFAULT_DB,

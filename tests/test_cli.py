@@ -1192,6 +1192,18 @@ class TestAssertMissing:
         assert "Error" in err
 
 
+class TestAssertDerivedNodeStaysOut:
+
+    def test_assert_derived_node_with_failing_justification(self, db_path):
+        run_cli("init", db_path=db_path)
+        run_cli("add", "p", "P", db_path=db_path)
+        run_cli("add", "d", "D", "--sl", "p", db_path=db_path)
+        run_cli("retract", "p", db_path=db_path)
+        out, err, code = run_cli("assert", "d", db_path=db_path)
+        assert code == 0
+        assert "stays OUT" in out
+
+
 class TestWhatIfEdgeCases:
 
     def test_what_if_assert_already_in(self, db_path):
