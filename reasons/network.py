@@ -179,7 +179,11 @@ class Network:
         return changed
 
     def assert_node(self, node_id: str) -> list[str]:
-        """Mark a node IN and propagate restoration.
+        """End a node's retraction and propagate restoration.
+
+        A premise becomes IN. A derived node takes the value its
+        justifications give: IN where one of them is valid, OUT otherwise,
+        and then it comes IN by itself once one becomes valid.
 
         Returns list of all node IDs whose truth value changed.
         """
@@ -187,15 +191,19 @@ class Network:
             raise KeyError(f"Node '{node_id}' not found")
 
         node = self.nodes[node_id]
-        if node.truth_value == "IN":
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if node.metadata.pop("_retracted", None):
+            node.retracted_at = ""
+            node.updated_at = now
+        new_value = self._evaluate(node)
+        if node.truth_value == new_value:
             return []
 
-        node.truth_value = "IN"
-        node.metadata.pop("_retracted", None)
+        node.truth_value = new_value
         node.retracted_at = ""
-        node.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        node.updated_at = now
         changed = [node_id]
-        self._log("assert", node_id, "IN")
+        self._log("assert", node_id, new_value)
 
         # Propagate to dependents
         changed.extend(self._propagate(node_id))

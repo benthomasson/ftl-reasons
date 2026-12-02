@@ -305,6 +305,16 @@ def test_cyclic_networks_reach_a_fixed_point_after_every_step():
     assert checked > N_SEEDS // 4
 
 
+def test_retract_and_assert_of_derived_nodes_follow_the_definition():
+    """Acyclic networks, with retract and assert drawn from every node: a
+    retracted node is OUT until asserted or given a new justification,
+    an asserted derived node follows its justifications."""
+    for seed in SEEDS:
+        ops = generate(random.Random(seed), N_OPS, assert_derived=True, retract_derived=True)
+        if first_divergence(ops, check_definition):
+            pytest.fail(report(seed, ops, check_definition))
+
+
 # --- properties that hold -------------------------------------------------
 
 
@@ -402,13 +412,11 @@ def test_justification_added_to_a_retracted_node_keeps_it_consistent():
     assert net.nodes["d"].truth_value == "OUT"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "assert_node sets a derived node IN without looking at its justifications; "
-    "the next propagate (recompute_all) sets it OUT again"))
 def test_asserting_a_derived_node_agrees_with_propagate():
-    """p premise; d: p. Retract p (d OUT), then assert d: d is IN while its
-    only justification fails, and recompute_all turns it OUT again, so the
-    value depends on whether propagate has run."""
+    """p premise; d: p. Retract p (d OUT), then assert d. assert_node set d
+    IN while its only justification failed, and recompute_all turned it
+    OUT again, so the value depended on whether propagate had run. Assert
+    now ends a retraction and leaves a derived node to its justifications."""
     net, _ = build([
         ("premise", "p"),
         ("derived", "d", [(["p"], [])]),
