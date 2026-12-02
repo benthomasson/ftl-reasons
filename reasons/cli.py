@@ -363,7 +363,9 @@ def cmd_assert(args):
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    if not result["changed"]:
+    if not result["changed"] and result.get("truth_value") == "OUT":
+        print(f"{args.node_id} stays OUT: no justification of it is valid")
+    elif not result["changed"]:
         print(f"{args.node_id} is already IN")
     else:
         print(f"Asserted {args.node_id}")
@@ -3256,7 +3258,7 @@ def main():
     p.add_argument("--reason", help="Why this node is being retracted")
 
     # assert
-    p = sub.add_parser("assert", help="Assert a node (mark IN + cascade)")
+    p = sub.add_parser("assert", help="Assert a node (end its retraction + cascade)")
     p.add_argument("node_id", help="Node to assert")
 
     # mark-duplicate

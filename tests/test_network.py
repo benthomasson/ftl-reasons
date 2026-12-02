@@ -597,3 +597,36 @@ class TestRetractedNodeUnderJustificationEdits:
         assert net.nodes["d"].supporting_justification is None
         net.add_node("e", "E", justifications=[Justification(type="SL", antecedents=["d"])])
         assert net.nodes["e"].truth_value == "OUT"
+
+
+class TestAssertDerivedNode:
+    """assert ends a retraction; a derived node then follows its
+    justifications instead of being forced IN."""
+
+    def test_assert_derived_node_with_failing_justification_stays_out(self):
+        """d: p. Retract p, assert d: d stays OUT (it was IN until the next
+        propagate), and comes IN when p does."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.retract("p")
+        assert net.assert_node("d") == []
+        assert net.nodes["d"].truth_value == "OUT"
+        assert net.recompute_all() == []
+        net.assert_node("p")
+        assert net.nodes["d"].truth_value == "IN"
+
+    def test_assert_retracted_derived_node_clears_the_retraction(self):
+        """d: p. Retract p and d, assert d: d is no longer retracted but
+        stays OUT; asserting p brings it IN."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.retract("p")
+        net.retract("d")
+        net.assert_node("d")
+        assert "_retracted" not in net.nodes["d"].metadata
+        assert net.nodes["d"].retracted_at == ""
+        assert net.nodes["d"].truth_value == "OUT"
+        net.assert_node("p")
+        assert net.nodes["d"].truth_value == "IN"
