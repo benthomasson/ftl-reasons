@@ -1519,7 +1519,9 @@ class PgApi:
             row = cur.fetchone()
             if not row:
                 raise KeyError(f"Node '{node_id}' not found")
-            meta = json.loads(row[0]) if row[0] else {}
+            meta = row[0] or {}
+            if isinstance(meta, str):
+                meta = json.loads(meta)
             meta[key] = value
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             cur.execute(

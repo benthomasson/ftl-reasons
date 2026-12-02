@@ -1310,3 +1310,17 @@ class TestNamespaceAddJustification:
         pg_api.assert_node("ns1:b")
         result = pg_api.add_justification("b", sl="a", namespace="ns1")
         assert result["new_truth_value"] == "IN"
+
+
+class TestSetMetadata:
+
+    def test_set_metadata_keeps_the_other_keys(self, pg_api):
+        pg_api.add_node("a", "A", access_tags=["billing"])
+        assert pg_api.set_metadata("a", "owner", "ops") == {"node_id": "a", "key": "owner"}
+        metadata = pg_api.show_node("a")["metadata"]
+        assert metadata["owner"] == "ops"
+        assert metadata["access_tags"] == ["billing"]
+
+    def test_set_metadata_not_found(self, pg_api):
+        with pytest.raises(KeyError):
+            pg_api.set_metadata("ghost", "owner", "ops")
