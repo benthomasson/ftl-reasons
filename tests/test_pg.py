@@ -1763,6 +1763,63 @@ class TestConcurrentWriters:
             "ag:active": "OUT", "ag:c1": "OUT", "ag:c2": "OUT"}
 
 
+class TestRefusalReleasesTheLock:
+    """A method that refuses after it has taken the domain's lock rolls its
+    transaction back. A PgApi used directly (not through api._pg_dispatch,
+    whose context manager rolls back and closes) must not keep the lock."""
+
+    def test_refused_justification_lets_another_connection_write(self, pg_api):
+        import os
+
+        from reasons.pg import PgApi
+
+        pg_api.add_node("a", "A")
+        pg_api.add_node("b", "B", sl="a")
+        with pytest.raises(ValueError):
+            pg_api.add_justification("b", sl="a", unless="b")
+        other = PgApi(os.environ["DATABASE_URL"], pg_api.domain_id)
+        try:
+            other.conn.execute("SET lock_timeout = '2s'")
+            other.conn.commit()
+            other.retract_node("a")
+        finally:
+            other.conn.rollback()
+            other.close()
+        assert pg_api.show_node("b")["truth_value"] == "OUT"
+
+    @pytest.mark.parametrize("call, error", [
+        (lambda api: api.add_node("a", "A again"), ValueError),
+        (lambda api: api.add_justification("b", sl="a", unless="b"), ValueError),
+        (lambda api: api.retract_node("ghost"), KeyError),
+        (lambda api: api.assert_node("ghost"), KeyError),
+        (lambda api: api.challenge("ghost", "why"), KeyError),
+        (lambda api: api.defend("a", "ghost", "because"), KeyError),
+        (lambda api: api.remove_justification("a", 0), ValueError),
+        (lambda api: api.set_metadata("ghost", "note", "x"), KeyError),
+        (lambda api: api.convert_to_premise("ghost"), KeyError),
+        (lambda api: api.supersede("a", "a"), ValueError),
+        (lambda api: api.summarize("s", "S", ["ghost"]), KeyError),
+        (lambda api: api.add_nogood(["a", "ghost"]), KeyError),
+    ], ids=["add_node", "add_justification", "retract_node", "assert_node",
+            "challenge", "defend", "remove_justification", "set_metadata",
+            "convert_to_premise", "supersede", "summarize", "add_nogood"])
+    def test_refusal_ends_the_transaction(self, pg_api, call, error):
+        import os
+
+        import psycopg
+
+        pg_api.add_node("a", "A")
+        pg_api.add_node("b", "B", sl="a")
+        with pytest.raises(error):
+            call(pg_api)
+        status = pg_api.conn.info.transaction_status
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as other:
+            free = other.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))",
+                (pg_api.domain_id,)).fetchone()[0]
+        assert (status.name, free) == ("IDLE", True)
+
+
 class TestSchema:
 
     def test_unsettled_marks_have_a_partial_index(self, pg_api):
