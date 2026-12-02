@@ -2326,6 +2326,23 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                 break
             remaining = next_remaining
 
+        # A node on a cycle is added before what it rests on, so the value it
+        # takes then can differ from the exported one, which may be one of
+        # several labellings the cycle admits (or a cycle that supports
+        # itself). Restore the exported values of derived nodes that are not
+        # retracted and label the network again: a labelling that is
+        # consistent is kept, so a consistent export comes back as it was.
+        restored = False
+        for nid, ndata in data.get("nodes", {}).items():
+            node = net.nodes.get(nid)
+            value = ndata.get("truth_value")
+            if (node is not None and node.justifications and value in ("IN", "OUT")
+                    and node.truth_value != value and not node.metadata.get("_retracted")):
+                node.truth_value = value
+                restored = True
+        if restored:
+            net.recompute_all()
+
         # Import nogoods
 
         from . import Nogood
