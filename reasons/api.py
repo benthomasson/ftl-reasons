@@ -789,10 +789,13 @@ def propagate(db_path: str = DEFAULT_DB,
 
 
 def _add_unsettled(net, result: dict) -> dict:
-    """List the components the operation left without a consistent value
-    (cycles through an outlist with no labelling), if any."""
+    """List the components the operation left without a consistent value:
+    "unsettled", cycles through an outlist that have no labelling; and
+    "undecided", components whose search stopped at its bound first."""
     if net.unsettled:
         result["unsettled"] = [list(c) for c in net.unsettled]
+    if net.undecided:
+        result["undecided"] = [list(c) for c in net.undecided]
     return result
 
 
