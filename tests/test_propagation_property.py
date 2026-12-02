@@ -32,7 +32,7 @@ N_OPS = 40
 #
 # ("premise", id)
 # ("derived", id, [(antecedents, outlist), ...])
-# ("justify", id, antecedents, outlist)        add a justification
+# ("justify", id, antecedents, outlist)        add a justification (ends a retraction)
 # ("unjustify", id, index)                     remove a justification
 # ("retract", id)
 # ("assert", id)
@@ -179,6 +179,7 @@ def apply(net, model, op):
             return False
         net.add_justification(nid, Justification(type="SL", antecedents=list(ants), outlist=list(outs)))
         model.justs[nid].append((list(ants), list(outs)))
+        model.retracted.discard(nid)  # a new reason ends a retraction
     elif kind == "unjustify":
         if not model.has(nid) or len(model.justs[nid]) < 2:
             return False
@@ -384,15 +385,12 @@ def test_propagation_reevaluates_a_node_whose_antecedent_changes_later():
     assert check_definition(net, model) is None, check_definition(net, model)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "add_justification (and remove_justification) set a retracted node's value from "
-    "its justifications but leave its retraction mark, so propagation skips it from "
-    "then on and it keeps a value its justifications no longer give"))
 def test_justification_added_to_a_retracted_node_keeps_it_consistent():
-    """p premise; d: p. Retract d; add the justification (p) to d: d goes
-    IN with its retraction mark still set. Retract p: d stays IN with every
-    justification failing. Whatever adding a justification to a retracted
-    node should mean, d cannot be IN while p is OUT."""
+    """p premise; d: p. Retract d; add the justification (p) to d; retract
+    p. add_justification set d IN and left its retraction mark, so
+    propagation skipped d from then on and d stayed IN with every
+    justification failing. Adding a justification now ends the retraction,
+    so d follows p."""
     ops = [
         ("premise", "p"),
         ("derived", "d", [(["p"], [])]),
