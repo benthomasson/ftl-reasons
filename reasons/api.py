@@ -4139,6 +4139,7 @@ def merge_networks(
                     break
                 remaining = next_remaining
 
+            restamp = []
             # Phase 3: apply conflict resolutions
             for conflict, use_theirs in resolution_decisions:
                 if not use_theirs:
@@ -4148,6 +4149,7 @@ def merge_networks(
                 existing = net.nodes[nid]
                 existing.text = ndata.get("text", existing.text)
                 jlist = ndata.get("justifications", [])
+                replaced = existing.justifications
                 for j in existing.justifications:
                     for ant_id in j.antecedents:
                         if ant_id in net.nodes:
@@ -4173,7 +4175,11 @@ def merge_networks(
                     for out_id in j.outlist:
                         if out_id in net.nodes:
                             net.nodes[out_id].dependents.add(nid)
-                net.stamp_links([nid])
+                # theirs' recorded fingerprints stand; where theirs has none,
+                # ours' are carried; the rest are stamped after every text
+                # change of this merge is applied, so id order does not matter.
+                net._carry_links(replaced, existing.justifications)
+                restamp.append(nid)
                 target_tv = ndata.get("truth_value", "IN")
                 if existing.truth_value != target_tv:
                     if target_tv == "OUT":
@@ -4192,6 +4198,7 @@ def merge_networks(
                 import_si = ndata.get("supporting_justification")
                 if import_si is not None:
                     existing.supporting_justification = import_si
+            net.stamp_links(restamp)
 
         conflict_details = [
             {
