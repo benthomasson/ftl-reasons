@@ -581,8 +581,8 @@ class Network:
         would close, as a list of node ids from node_id back to it, or None.
 
         Searches the nodes that rest on node_id (its dependents, transitively),
-        remembering whether the path so far crossed an outlist reference;
-        the cost is that of one propagation over the same nodes.
+        remembering whether the path so far crossed an outlist reference. It
+        walks all of them, which a propagation does only where values change.
         """
         targets_any = set(justification.outlist)  # the new edge is itself an outlist edge
         targets_neg = set(justification.antecedents)  # needs an outlist edge on the path
