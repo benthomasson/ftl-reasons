@@ -171,7 +171,9 @@ class Network:
         if any(id in j.outlist for j in node.justifications):
             self._log("warn", id, "node is in the outlist of its own justification")
         if node.dependents:
-            self._propagate(id)
+            # Nodes that named this id rest on it now; one of them may lie on
+            # a component left without a labelling, which may now have one.
+            self._propagate(id, relabel=bool(self._unsettled_marks()))
         return node
 
     def retract(self, node_id: str, reason: str = "") -> list[str]:

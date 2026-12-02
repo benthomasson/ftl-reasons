@@ -790,3 +790,30 @@ class TestChangeLists:
         net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
         result = net.add_justification("a", Justification(type="SL", antecedents=["q"]))
         assert result["changed"] == []
+
+
+class TestUnsettledComponentLabelledAgain:
+    """A component left without a labelling is labelled again when an edit
+    can give it one."""
+
+    def test_node_created_later_can_settle_a_cycle_left_unsettled(self):
+        """n4: (n1, n0) or (n5); n5: (unless n4): with n1 OUT no labelling
+        (n5 = not n4 = not n5), so both are left unsettled. n1 is then given
+        the justification (n10) before n10 exists; creating n10: (n4 unless
+        n9, n5) or (n5 unless n13) closes n4 -> n10 -> n1 -> n4, and n4 IN,
+        n5 OUT, n10 IN, n1 IN is consistent: it must be found."""
+        sl = lambda ants, outs=(): Justification(type="SL", antecedents=list(ants), outlist=list(outs))
+        net = Network()
+        net.add_node("n0", "t")
+        net.add_node("n1", "t")
+        net.retract("n1")
+        net.add_node("n4", "t", justifications=[sl(["n1", "n0"]), sl(["n5"])])
+        net.add_node("n5", "t", justifications=[sl([], ["n4"]), sl(["n6", "n0"]), sl([], ["n4"])])
+        assert sorted(n for n, x in net.nodes.items() if x.metadata.get("_unsettled")) == ["n4", "n5"]
+        net.assert_node("n1")
+        net.add_justification("n1", sl(["n10"]))
+        net.add_node("n9", "t", justifications=[sl(["n4", "n5"], ["n0"])])
+        net.add_node("n10", "t", justifications=[sl(["n4"], ["n9", "n5"]), sl(["n5"], ["n13"])])
+        values = {n: net.nodes[n].truth_value for n in ("n1", "n4", "n5", "n10")}
+        assert values == {"n1": "IN", "n4": "IN", "n5": "OUT", "n10": "IN"}
+        assert not [n for n, x in net.nodes.items() if x.metadata.get("_unsettled")]
