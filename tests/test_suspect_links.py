@@ -508,6 +508,135 @@ class TestDefeaterLinks:
         assert suspects(db) == [("p1", 0, r["new_id"])]
 
 
+def build(db_path, p_text, d_text, gone, d_sl="p,q"):
+    api.init_db(db_path=db_path)
+    api.add_node("p", p_text, db_path=db_path)
+    api.add_node("q", "q is stable", db_path=db_path)
+    api.add_node("d", d_text, sl=d_sl, db_path=db_path)
+    api.add_node("e", "e rests on q only", sl="q", db_path=db_path)
+    api.add_node("f", "f rests on p, f text unchanged", sl="p", db_path=db_path)
+    if gone:
+        api.add_node("gone", "removed in build 2", db_path=db_path)
+
+
+class TestStampFrom:
+    """stamp-links --from OLD_EXPORT for stores rebuilt from scratch."""
+
+    def _builds(self, tmp_path, d_sl="p,q", strip=False):
+        b1 = str(tmp_path / "b1.db")
+        build(b1, "p says one", "d derived from p and q", gone=True)
+        exp = api.export_network(db_path=b1)
+        if strip:
+            for nd in exp["nodes"].values():
+                for j in nd["justifications"]:
+                    j.pop("link_hashes", None)
+        old = tmp_path / "b1.json"
+        old.write_text(json.dumps(exp))
+        b2 = str(tmp_path / "b2.db")
+        build(b2, "p says two", "d derived from p and q, reworded", gone=False, d_sl=d_sl)
+        return b2, str(old)
+
+    def test_changed_premise_flags_d_and_f_not_e(self, tmp_path):
+        b2, old = self._builds(tmp_path)
+        assert suspects(b2) == []
+        out, err, code = run_cli("stamp-links", "--from", old, db_path=b2)
+        assert code == 0, err
+        assert "carried 2" in out
+        assert "no equal 0" in out
+        assert "gone 1" in out
+        assert suspects(b2) == [("d", 0, "p"), ("f", 0, "p")]
+        out, _, code = run_cli("check-links", db_path=b2)
+        assert code == 1
+        api.review_link("d", db_path=b2)
+        api.review_link("f", db_path=b2)
+        assert suspects(b2) == []
+
+    def test_changed_structure_is_not_carried(self, tmp_path):
+        b2, old = self._builds(tmp_path, d_sl="p")
+        result = api.stamp_links(db_path=b2, from_export=old)
+        assert result["no_equal"] == 1
+        assert suspects(b2) == [("f", 0, "p")]
+
+    def test_old_export_without_fingerprints_carries_nothing(self, tmp_path):
+        b2, old = self._builds(tmp_path, strip=True)
+        out, err, code = run_cli("stamp-links", "--from", old, db_path=b2)
+        assert code == 0
+        assert "carried 0" in out
+        assert "no link fingerprints" in out
+        assert suspects(b2) == []
+
+    def test_second_run_is_idempotent(self, tmp_path):
+        b2, old = self._builds(tmp_path)
+        api.stamp_links(db_path=b2, from_export=old)
+        first = api.export_network(db_path=b2)["nodes"]
+        again = api.stamp_links(db_path=b2, from_export=old)
+        assert again["carried"] == 0
+        assert api.export_network(db_path=b2)["nodes"] == first
+        assert suspects(b2) == [("d", 0, "p"), ("f", 0, "p")]
+
+    def test_never_clears_a_suspect(self, tmp_path):
+        b2, old = self._builds(tmp_path)
+        old_data = json.loads(Path(old).read_text())
+        # a later export recorded e's link to q against q's current text
+        rewrite_text(b2, "q", "q changed after build")
+        assert ("e", 0, "q") in suspects(b2)
+        old_data["nodes"]["q"]["text"] = "q changed after build"
+        old_data["nodes"]["e"]["justifications"][0]["link_hashes"] = {
+            "q": compute_text_hash("q changed after build")}
+        Path(old).write_text(json.dumps(old_data))
+        api.stamp_links(db_path=b2, from_export=old)
+        assert ("e", 0, "q") in suspects(b2)
+
+    def test_truth_values_unchanged(self, tmp_path):
+        b2, old = self._builds(tmp_path)
+        before = truth_values(b2)
+        api.stamp_links(db_path=b2, from_export=old)
+        assert truth_values(b2) == before
+
+
+STAMP_FROM_SCRIPT = r"""
+import json, sys
+from reasons import api
+old, db = sys.argv[1], sys.argv[2]
+api.init_db(db_path=db)
+for i in range(10):
+    api.add_node(f"p{i}", f"premise {i} v2" if i % 3 == 0 else f"premise {i}", db_path=db)
+for i in range(10):
+    api.add_node(f"d{i}", f"derived {i}", sl=f"p{i},p{(i * 7) % 10}", db_path=db)
+r = api.stamp_links(db_path=db, from_export=old)
+print(json.dumps([r, api.check_links(db_path=db)["suspect"],
+                  api.export_network(db_path=db)["nodes"]], sort_keys=True))
+"""
+
+
+def test_stamp_from_independent_of_hash_seed(tmp_path):
+    b1 = str(tmp_path / "old.db")
+    api.init_db(db_path=b1)
+    for i in range(10):
+        api.add_node(f"p{i}", f"premise {i}", db_path=b1)
+    for i in range(10):
+        api.add_node(f"d{i}", f"derived {i}", sl=f"p{i},p{(i * 7) % 10}", db_path=b1)
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(api.export_network(db_path=b1)))
+    outputs = []
+    for seed in ("0", "1"):
+        proc = subprocess.run(
+            [sys.executable, "-c", STAMP_FROM_SCRIPT, str(old),
+             str(tmp_path / f"new{seed}.db")],
+            capture_output=True, text=True, check=True,
+            env={"PYTHONHASHSEED": seed, "PATH": "",
+                 "PYTHONPATH": str(Path(api.__file__).resolve().parent.parent)},
+        )
+        r, found, nodes = json.loads(proc.stdout)
+        for nd in nodes.values():
+            for k in ("created_at", "updated_at"):
+                nd.pop(k, None)
+        outputs.append((r, found, nodes))
+    assert outputs[0] == outputs[1]
+    assert outputs[0][0]["carried"] > 0
+    assert len(outputs[0][1]) > 1
+
+
 DETERMINISM_SCRIPT = r"""
 import json, sys
 from reasons import api
