@@ -2376,6 +2376,7 @@ class PgApi:
         imported_meta = data.get("meta")
         if imported_meta and isinstance(imported_meta, dict):
             with self.conn.cursor() as cur:
+                self._lock(cur)
                 for key in ("schema_version", "project_name", "created_at"):
                     if key in imported_meta and imported_meta[key]:
                         cur.execute(
@@ -2387,6 +2388,7 @@ class PgApi:
             self.conn.commit()
 
         with self.conn.cursor() as cur:
+            self._lock(cur)
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
@@ -2422,6 +2424,7 @@ class PgApi:
                             created_at=ndata.get("created_at", ""),
                             updated_at=ndata.get("updated_at", ""),
                         )
+                        self._restore_retraction(cur, nid, ndata)
                         added.add(nid)
                         nodes_imported += 1
                     else:
@@ -2444,42 +2447,23 @@ class PgApi:
                             created_at=ndata.get("created_at", ""),
                             updated_at=ndata.get("updated_at", ""),
                         )
+                        self._restore_retraction(cur, nid, ndata)
                         added.add(nid)
                         nodes_imported += 1
                     break
                 remaining = next_remaining
 
+            # As the SQLite import: restore the exported labelling of cycles.
+            from .api import _restore_exported_labelling
+            net = self._network(cur)
+            _restore_exported_labelling(net, data.get("nodes", {}))
+            net.write()
+
         self.conn.commit()
 
-        self.propagate()
-
         with self.conn.cursor() as cur:
+            self._lock(cur)
             for nid, ndata in data.get("nodes", {}).items():
-                target_tv = ndata.get("truth_value", "IN")
-                cur.execute(
-                    "SELECT truth_value FROM rms_nodes "
-                    "WHERE id = %s AND domain_id = %s",
-                    (nid, pid),
-                )
-                row = cur.fetchone()
-                if row and row[0] != target_tv:
-                    if target_tv == "OUT":
-                        cur.execute(
-                            "UPDATE rms_nodes SET truth_value = 'OUT', "
-                            "metadata = metadata || %s "
-                            "WHERE id = %s AND domain_id = %s",
-                            (json.dumps({"_retracted": True}), nid, pid),
-                        )
-                        self._log(cur, "retract", nid, "OUT")
-                    else:
-                        cur.execute(
-                            "UPDATE rms_nodes SET truth_value = 'IN', "
-                            "metadata = metadata - '_retracted' "
-                            "WHERE id = %s AND domain_id = %s",
-                            (nid, pid),
-                        )
-                        self._log(cur, "assert", nid, "IN")
-
                 # Restore exact timestamps AFTER truth-value fixup
                 ts_updates = []
                 ts_params = []
@@ -2516,6 +2500,14 @@ class PgApi:
 
         self.conn.commit()
         return {"nodes_imported": nodes_imported, "nogoods_imported": nogoods_imported}
+
+    def _restore_retraction(self, cur, nid, ndata):
+        """As the SQLite import: retract a node the export records as
+        retracted (api._restore_retraction)."""
+        from .api import _restore_retraction
+        net = self._network(cur)
+        _restore_retraction(net, nid, ndata)
+        net.write()
 
     def import_beliefs(self, beliefs_text, nogoods_text=None):
         """Import beliefs from markdown text."""

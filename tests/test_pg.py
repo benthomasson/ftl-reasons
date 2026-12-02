@@ -1538,6 +1538,97 @@ class TestCyclesThroughAnOutlist:
         assert pg_api.propagate()["changed"] == []
 
 
+class TestImportJsonRoundTrip:
+    """Export and import into another domain keep retractions and a
+    consistent labelling of a cycle, as the SQLite import does."""
+
+    @pytest.fixture
+    def round_trip(self, pg_api):
+        import uuid
+
+        from reasons.pg import PgApi
+
+        domains = []
+
+        def run():
+            data = pg_api.export_network()
+            back = PgApi(pg_api.conn, str(uuid.uuid4()))
+            domains.append(back.domain_id)
+            back.init_db()
+            result = back.import_json(data)
+            nodes = {n["id"]: n for n in back.list_nodes()["nodes"]}
+            return result, {n: back.show_node(n) for n in nodes}
+
+        yield run
+        pg_api.conn.rollback()
+        with pg_api.conn.cursor() as cur:
+            for domain_id in domains:
+                for table in ("rms_propagation_log", "rms_justifications",
+                              "rms_nogoods", "rms_network_meta", "rms_nodes"):
+                    cur.execute(f"DELETE FROM {table} WHERE domain_id = %s", (domain_id,))
+        pg_api.conn.commit()
+
+    def test_retracted_node_on_a_cycle_stays_retracted(self, pg_api, round_trip):
+        """b: (p) or (a); a: (b); retract a."""
+        pg_api.add_node("p", "P")
+        pg_api.add_node("b", "B", sl="p")
+        pg_api.add_node("a", "A", sl="b")
+        pg_api.add_justification("b", sl="a")
+        pg_api.retract_node("a")
+        _, back = round_trip()
+        assert back["a"]["truth_value"] == "OUT"
+        assert back["a"]["metadata"].get("_retracted") is True
+        assert back["b"]["truth_value"] == "IN"
+
+    def test_retracted_node_whose_justifications_fail_stays_retracted(self, pg_api, round_trip):
+        """d: (p unless q); retract d. Import adds d OUT by its
+        justification; it must still be retracted, or retracting q would
+        bring it IN."""
+        pg_api.add_node("p", "P")
+        pg_api.add_node("q", "Q")
+        pg_api.add_node("d", "D", sl="p", unless="q")
+        pg_api.retract_node("d")
+        _, back = round_trip()
+        assert back["d"]["metadata"].get("_retracted") is True
+        assert back["d"]["truth_value"] == "OUT"
+
+    def test_cycle_that_supports_itself(self, pg_api, round_trip):
+        """a: (p) or (b); b: (a); p retracted: a and b hold each other IN."""
+        pg_api.add_node("p", "P")
+        pg_api.add_node("a", "A", sl="p")
+        pg_api.add_node("b", "B", sl="a")
+        pg_api.add_justification("a", sl="b")
+        pg_api.retract_node("p")
+        _, back = round_trip()
+        assert {n: x["truth_value"] for n, x in back.items()} == {"p": "OUT", "a": "IN", "b": "IN"}
+        assert "_retracted" not in back["a"]["metadata"]
+
+    def test_even_cycle_through_outlists_keeps_its_choice(self, pg_api, round_trip):
+        """x: (p unless y); y: (p unless x); the export holds x IN, y OUT."""
+        pg_api.add_node("p", "P")
+        pg_api.add_node("x", "X", sl="p")
+        pg_api.add_node("y", "Y", sl="p", unless="x")
+        pg_api.add_justification("x", sl="p", unless="y")
+        pg_api.remove_justification("x", 0)
+        _, back = round_trip()
+        assert {n: x["truth_value"] for n, x in back.items()} == {"p": "IN", "x": "IN", "y": "OUT"}
+        assert not any(x["metadata"].get("_retracted") for x in back.values())
+
+    def test_store_with_a_node_in_its_own_outlist_round_trips(self, pg_api, round_trip):
+        """A store may hold a node in its own outlist (written by an older
+        version, which accepted it). Its export must import, not raise."""
+        pg_api.add_node("p", "P")
+        pg_api.add_node("a", "A")
+        with pg_api.conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO rms_justifications (node_id, domain_id, type, antecedents, outlist, label) "
+                "VALUES ('a', %s, 'SL', '[\"p\"]', '[\"a\"]', '')", (pg_api.domain_id,))
+        pg_api.conn.commit()
+        result, back = round_trip()
+        assert result["nodes_imported"] == 2
+        assert back["a"]["justifications"]
+
+
 class TestSetMetadata:
 
     def test_set_metadata_keeps_the_other_keys(self, pg_api):
