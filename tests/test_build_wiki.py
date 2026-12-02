@@ -1008,3 +1008,133 @@ class TestManifestContainment:
         _manifest_with(out, {"Alpha.md": content})
         self._build(out)
         assert (out / "alpha.md").exists()
+
+
+AB = (_details("node-a", "node-b"), {"alpha": ["node-a"], "beta": ["node-b"]})
+A = (_details("node-a"), {"alpha": ["node-a"]})
+
+
+class TestConvergenceWithoutManifest:
+    """A file whose bytes equal what the build writes is the tool's output."""
+
+    @pytest.mark.parametrize("how", ["no manifest", "deleted", "truncated"])
+    def test_cleanup_starts_after_one_build(self, tmp_path, how):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        manifest = out / ".build-wiki-manifest"
+        if how == "truncated":
+            manifest.write_text(manifest.read_text()[:20])
+        else:
+            manifest.unlink()
+        first = build_wiki(*AB, str(out))
+        assert first["overwritten"] == []
+        second = build_wiki(*A, str(out))
+        assert second["removed"] == ["beta.md"]
+        assert sorted(p.name for p in out.glob("*.md")) == ["alpha.md", "index.md"]
+
+    def test_dir_of_an_older_version_converges(self, tmp_path):
+        out = tmp_path / "wiki"
+        out.mkdir()
+        for name in ("alpha.md", "beta.md", "index.md"):
+            (out / name).write_text("old page from an earlier version")
+        first = build_wiki(*AB, str(out))
+        assert first["overwritten"] == ["alpha.md", "beta.md", "index.md"]
+        second = build_wiki(*AB, str(out))
+        assert second["overwritten"] == []
+        build_wiki(*A, str(out))
+        assert not (out / "beta.md").exists()
+
+
+def _survives(path, text):
+    return path.exists() and path.read_text() == text
+
+
+class TestUserFilesSurvive:
+    """No build removes a file whose present content the tool did not write."""
+
+    def test_user_file_replaces_deleted_page_topic_gone(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        (out / "beta.md").unlink()
+        (out / "beta.md").write_text("mine")
+        result = build_wiki(*A, str(out))
+        assert _survives(out / "beta.md", "mine")
+        assert result["kept"] == ["beta.md"]
+
+    def test_user_file_rewritten_then_edited_then_topic_gone(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        (out / "beta.md").write_text("mine")
+        second = build_wiki(*AB, str(out))
+        assert second["overwritten"] == ["beta.md"]
+        (out / "beta.md").write_text("mine again")
+        build_wiki(*A, str(out))
+        assert _survives(out / "beta.md", "mine again")
+
+    def test_edited_page_topic_gone_two_builds(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        (out / "beta.md").write_text("edited")
+        build_wiki(*A, str(out))
+        build_wiki(*A, str(out))
+        assert _survives(out / "beta.md", "edited")
+
+    def test_old_page_text_restored_after_it_left_the_manifest(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        old = (out / "beta.md").read_text()
+        (out / "beta.md").unlink()
+        build_wiki(*A, str(out))
+        (out / "beta.md").write_text(old)
+        build_wiki(*A, str(out))
+        assert _survives(out / "beta.md", old)
+
+    def test_interrupted_before_pages_then_user_file_at_recorded_name(
+            self, tmp_path, monkeypatch):
+        import reasons.build_wiki as bw
+        out = tmp_path / "wiki"
+        build_wiki(*A, str(out))
+
+        def interrupt(path, data):
+            raise KeyboardInterrupt
+        with monkeypatch.context() as m:
+            m.setattr(bw, "_write_file", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                build_wiki(*AB, str(out))
+        (out / "beta.md").write_text("user beta")
+        build_wiki(*A, str(out))
+        assert _survives(out / "beta.md", "user beta")
+
+    def test_case_variant_with_the_page_text_survives(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        text = (out / "beta.md").read_text()
+        (out / "beta.md").unlink()
+        (out / "Beta.md").write_text(text)
+        build_wiki(*A, str(out))
+        assert (out / "Beta.md").exists()
+
+    def test_user_upper_case_file_survives_rebuild_and_drop(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        (out / "beta.md").unlink()
+        (out / "BETA.md").write_text("mine")
+        build_wiki(*AB, str(out))
+        build_wiki(*A, str(out))
+        assert (out / "BETA.md").exists() or (out / "beta.md").exists()
+
+    def test_symlink_at_a_page_name_is_reported_and_not_recorded(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(*AB, str(out))
+        target = tmp_path / "target.md"
+        target.write_bytes((out / "beta.md").read_bytes())
+        (out / "beta.md").unlink()
+        os.symlink(target, out / "beta.md")
+        result = build_wiki(*AB, str(out))
+        assert result["overwritten"] == ["beta.md"]
+        build_wiki(*A, str(out))
+        assert os.path.islink(out / "beta.md") and target.exists()
+
+    def test_help_says_equal_bytes_count_as_the_tools(self):
+        stdout, _, _ = run_cli("build-wiki", "--help")
+        assert "same bytes" in " ".join(stdout.split())

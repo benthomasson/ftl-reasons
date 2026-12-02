@@ -451,10 +451,13 @@ def write_pages(output_dir, pages, remove_stale=True):
     """Write pages to output_dir and remove the pages of an earlier build.
 
     pages: {file name: text}. The manifest records a file as the tool's
-    only when it did not exist before this build wrote it, or when the
-    previous manifest named it with the hash its content had just before
-    this build. Any other file at a page's name is overwritten (as
-    before) but not recorded, and is listed under "overwritten".
+    only when it did not exist before this build wrote it, when its
+    bytes just before this build equal what this build writes to it
+    (the tool's own earlier output, so a directory built without a
+    manifest is taken over in one build), or when the previous manifest
+    named it with the hash of those bytes. Any other file at a page's
+    name is overwritten (as before) but not recorded, and is listed
+    under "overwritten".
 
     A file is removed only when the previous manifest names it, this
     build does not write it, it is a plain .md file listed in output_dir
@@ -478,9 +481,12 @@ def write_pages(output_dir, pages, remove_stale=True):
     for name, text in pages.items():
         data = text.encode("utf-8")
         path = os.path.join(output_dir, name)
-        owned = not os.path.lexists(path) or (
-            name in previous and _is_plain_file(path)
-            and _file_hash(path) in previous[name])
+        owned = not os.path.lexists(path)
+        if not owned and _is_plain_file(path):
+            with open(path, "rb") as f:
+                current = f.read()
+            owned = current == data or (
+                name in previous and _sha256(current) in previous[name])
         plan[name] = (data, _sha256(data), owned)
         if not owned:
             overwritten.append(name)
