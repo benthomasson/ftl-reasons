@@ -177,8 +177,8 @@ reasons list --challenged
 | `reasons hash-sources` | Backfill source hashes for unhashed nodes (`--force` to re-hash all) |
 | `reasons propagate` | Recompute all truth values |
 | `reasons log` | Show propagation audit trail |
-| `reasons search QUERY` | Search nodes by text or ID (case-insensitive) |
-| `reasons lookup QUERY` | Keyword lookup; nodes whose ID the query names (the ID, or hyphen-separated parts of it) come first |
+| `reasons search QUERY` | Search nodes by text or ID (case-insensitive); OUT nodes are left out unless `--show-out`, and stderr says how many matched |
+| `reasons lookup QUERY` | Keyword lookup; nodes whose ID the query names (the ID, or hyphen-separated parts of it) come first; OUT nodes as for `search` |
 | `reasons list` | List with filters (`--status`, `--premises`, `--has-dependents`, `--challenged`) |
 | `reasons import-beliefs FILE` | Import a beliefs.md registry (auto-detects nogoods.md) |
 | `reasons export` | Export network as JSON |
