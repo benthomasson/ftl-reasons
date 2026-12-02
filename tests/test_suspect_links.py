@@ -424,6 +424,23 @@ class TestSyncCarry:
         assert suspects(db) == []
 
 
+def test_carry_prefers_flagging_fingerprint_when_old_disagree():
+    """d's j0 was reviewed after p changed, j1 was not: replacing the list
+    must keep p's flag."""
+    net = Network()
+    net.add_node("p", "premise v1")
+    net.add_node("q", "other premise")
+    net.add_node("d", "derived", justifications=[
+        Justification(type="SL", antecedents=["p"]),
+        Justification(type="SL", antecedents=["p", "q"]),
+    ])
+    net.nodes["p"].text = "premise v2"
+    net.review_links("d", index=0)
+    assert [(s["index"], s["link_id"]) for s in net.suspect_links()] == [(1, "p")]
+    _update_node_justifications(net, "d", [Justification(type="SL", antecedents=["p"])])
+    assert [(s["index"], s["link_id"]) for s in net.suspect_links()] == [(0, "p")]
+
+
 class TestMergeCarry:
 
     def _theirs_old_format(self, db, tmp_path, pid, did):
@@ -455,8 +472,8 @@ class TestMergeCarry:
         api.merge_networks(f, strategy="theirs", db_path=db)
         assert suspects(db) == [("d", 0, "p")]
 
-    def test_theirs_fingerprints_taken_when_theirs_wins(self, db, tmp_path):
-        """theirs recorded a review of the rewritten premise; theirs wins."""
+    def test_theirs_fingerprint_does_not_clear_ours_flag(self, db, tmp_path):
+        """An export cannot tell a review from a stamp: a flag stays."""
         api.add_node("p", "premise v1", db_path=db)
         api.add_node("d", "derived", sl="p", db_path=db)
         rewrite_text(db, "p", "premise v2")
@@ -468,7 +485,26 @@ class TestMergeCarry:
         f.write_text(json.dumps(exp))
         assert suspects(db) == [("d", 0, "p")]
         api.merge_networks(str(f), strategy="theirs", db_path=db)
-        assert suspects(db) == []
+        assert suspects(db) == [("d", 0, "p")]
+
+    def test_theirs_flag_taken_when_ours_unstamped(self, db, tmp_path):
+        """theirs recorded a fingerprint ours never had; theirs' flag arrives."""
+        api.add_node("p", "premise v2", db_path=db)
+        api.add_node("d", "derived", sl="p", db_path=db)
+        exp = api.export_network(db_path=db)
+        exp["nodes"]["d"]["justifications"][0]["link_hashes"] = {
+            "p": compute_text_hash("premise v1")}
+        exp["nodes"]["d"]["metadata"] = {"note": "theirs"}
+        f = tmp_path / "theirs.json"
+        f.write_text(json.dumps(exp))
+        api.clear_network_cache(db)
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE justifications SET link_hashes_json = '{}'")
+        conn.commit()
+        conn.close()
+        assert api.check_links(db_path=db)["unstamped"] == 1
+        api.merge_networks(str(f), strategy="theirs", db_path=db)
+        assert suspects(db) == [("d", 0, "p")]
 
 
 class TestDefeaterLinks:
@@ -592,6 +628,7 @@ class TestStampFrom:
         before = truth_values(b2)
         api.stamp_links(db_path=b2, from_export=old)
         assert truth_values(b2) == before
+
 
 
 STAMP_FROM_SCRIPT = r"""
