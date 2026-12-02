@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from reasons import api
 from reasons.check_stale import (
     check_stale,
     file_lines_changed_since,
@@ -14,6 +15,8 @@ from reasons.check_stale import (
     pin_update,
 )
 from reasons.network import Network
+
+from tests.test_cli import run_cli
 
 
 def _lines(n):
@@ -227,6 +230,20 @@ class TestBackfill:
         assert [r["reason"] for r in results] == ["content_changed"]
         assert "pinned_lines_hash" not in net.nodes["n"].metadata
 
+    def test_api_counts_unhashed_and_backfilled(self, repo):
+        db = str(repo / "reasons.db")
+        api.init_db(db_path=db)
+        api.add_node("n", "claim", source="source.md", db_path=db)
+        api.hash_sources(db_path=db)
+        with api._with_network(db, write=True) as net:
+            net.nodes["n"].metadata["pinned_lines"] = "3-4"
+        before = api.check_stale(db_path=db)
+        assert before["lines_unhashed"] == 1
+        assert before["lines_backfilled"] == 0
+        after = api.check_stale(upgrade_hashes=True, db_path=db)
+        assert after["lines_unhashed"] == 0
+        assert after["lines_backfilled"] == 1
+
 
 class TestGitLineMapping:
 
@@ -271,3 +288,45 @@ class TestGitLineMapping:
         meta = net.nodes["n"].metadata
         assert meta["pinned_sha"] == _head(repo)
         assert meta["pinned_lines_hash"] == hash_lines(repo / "source.md", 3, 4)
+
+
+class TestCli:
+
+    def _setup(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        db = str(tmp_path / "reasons.db")
+        _write(tmp_path / "log.md", _lines(10))
+        run_cli("init", db_path=db)
+        run_cli("add", "n", "claim", "--source", "log.md", db_path=db)
+        run_cli("hash-sources", db_path=db)
+        run_cli("pin-lines", "n", "3", "4", db_path=db)
+        return db
+
+    def test_moved_is_reported_and_not_stale(self, tmp_path, monkeypatch):
+        db = self._setup(tmp_path, monkeypatch)
+        _write(tmp_path / "log.md", ["new a", "new b"] + _lines(10))
+        out, err, code = run_cli("check-stale", db_path=db)
+        assert code == 0
+        assert "MOVED  n" in out
+        assert "3-4 -> 5-6" in out
+        assert "0 fresh, 1 moved, 0 stale (of 1 checked)" in out
+
+    def test_edit_elsewhere_is_fresh(self, tmp_path, monkeypatch):
+        db = self._setup(tmp_path, monkeypatch)
+        lines = _lines(10)
+        lines[7] = "edited"
+        _write(tmp_path / "log.md", lines)
+        out, err, code = run_cli("check-stale", db_path=db)
+        assert code == 0
+        assert "All 1 nodes with sources are fresh." in out
+
+    def test_edit_inside_is_stale(self, tmp_path, monkeypatch):
+        db = self._setup(tmp_path, monkeypatch)
+        lines = _lines(10)
+        lines[2] = "edited"
+        _write(tmp_path / "log.md", lines)
+        out, err, code = run_cli("check-stale", db_path=db)
+        assert code == 1
+        assert "STALE  n" in out
+        assert "lines: 3-4" in out
+        assert "0 fresh, 1 stale (of 1 checked)" in out
