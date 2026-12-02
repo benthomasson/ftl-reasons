@@ -132,7 +132,9 @@ reasons check-links
 reasons review-link kettle-boils   # after re-reading the premise
 
 # A store rebuilt from scratch on every build stamps every link fresh;
-# carry the previous build's fingerprints to see what changed between builds
+# carry the previous build's fingerprints to see what changed between builds.
+# Carry once per build, before reviewing: the same export applied again after
+# a review-link brings the flag back (it errs toward a flag).
 reasons stamp-links --from prev/network.json   # after building the new store
 reasons check-links
 reasons review-link NODE                       # after reading each flagged premise
