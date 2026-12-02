@@ -19,6 +19,7 @@ import pytest
 
 from reasons import Justification, api
 from reasons.cli import main
+from reasons.import_agent import _update_node_justifications
 from reasons.merkle import compute_text_hash
 from reasons.network import Network
 from reasons.storage import Storage
@@ -266,12 +267,13 @@ class TestRoundTrip:
         api.import_json(str(f), db_path=db2)
         assert api.check_links(db_path=db2)["unstamped"] == 0
 
-    def test_merge_ignores_fingerprints_in_conflict_detection(self, db, tmp_path):
+    def test_merge_of_own_export_reports_no_conflict(self, db, tmp_path):
+        """A current export carries link_hashes; merge must not count them."""
         small_network(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        api.review_link("d1", db_path=db)
         exported = api.export_network(db_path=db)
-        for ndata in exported["nodes"].values():
-            for j in ndata["justifications"]:
-                j.pop("link_hashes", None)
+        assert exported["nodes"]["d1"]["justifications"][0]["link_hashes"]
         f = tmp_path / "theirs.json"
         f.write_text(json.dumps(exported))
         result = api.merge_networks(str(f), strategy="ours", dry_run=True, db_path=db)
@@ -367,6 +369,109 @@ class TestCli:
         assert "suspect: p1" in out
 
 
+SYNC_BELIEFS = (
+    "## Beliefs\n\n"
+    "### alpha-fact [IN] OBSERVATION\n"
+    "{alpha}\n\n"
+    "### gamma-fact [IN] OBSERVATION\n"
+    "Gamma is the third letter\n\n"
+    "### beta-depends-alpha [IN] DERIVED\n"
+    "Beta follows alpha\n"
+    "- Depends on: {deps}\n"
+)
+
+
+class TestSyncCarry:
+    """A fingerprint is replaced only by review-link, whatever sync replaces."""
+
+    def _sync(self, tmp_path, db, alpha, deps):
+        p = tmp_path / "beliefs.md"
+        p.write_text(SYNC_BELIEFS.format(alpha=alpha, deps=deps))
+        api.sync_agent("remote", str(p), db_path=db)
+
+    def _import(self, tmp_path, db):
+        p = tmp_path / "beliefs.md"
+        p.write_text(SYNC_BELIEFS.format(alpha="Alpha is first", deps="alpha-fact"))
+        api.import_agent("remote", str(p), db_path=db)
+
+    def test_later_structure_change_keeps_unreviewed_flag(self, tmp_path, db):
+        self._import(tmp_path, db)
+        self._sync(tmp_path, db, "Alpha is not first", "alpha-fact")
+        flagged = [("remote:beta-depends-alpha", 0, "remote:alpha-fact")]
+        assert suspects(db) == flagged
+        self._sync(tmp_path, db, "Alpha is not first", "alpha-fact, gamma-fact")
+        assert suspects(db) == flagged
+
+    def test_rewrite_and_structure_change_in_one_sync_flags(self, tmp_path, db):
+        self._import(tmp_path, db)
+        before = truth_values(db)
+        self._sync(tmp_path, db, "Alpha is not first", "alpha-fact, gamma-fact")
+        assert suspects(db) == [("remote:beta-depends-alpha", 0, "remote:alpha-fact")]
+        assert truth_values(db) == before
+
+    def test_replacement_stamps_new_links(self, tmp_path, db):
+        self._import(tmp_path, db)
+        self._sync(tmp_path, db, "Alpha is first", "alpha-fact, gamma-fact")
+        result = api.check_links(db_path=db)
+        assert result["suspect"] == []
+        assert result["unstamped"] == 0
+
+    def test_review_then_structure_change_stays_clear(self, tmp_path, db):
+        self._import(tmp_path, db)
+        self._sync(tmp_path, db, "Alpha is not first", "alpha-fact")
+        api.review_link("remote:beta-depends-alpha", db_path=db)
+        self._sync(tmp_path, db, "Alpha is not first", "alpha-fact, gamma-fact")
+        assert suspects(db) == []
+
+
+class TestMergeCarry:
+
+    def _theirs_old_format(self, db, tmp_path, pid, did):
+        exp = api.export_network(db_path=db)
+        for nd in exp["nodes"].values():
+            for j in nd["justifications"]:
+                j.pop("link_hashes", None)
+        exp["nodes"][pid]["text"] = "premise v2"
+        exp["nodes"][did]["metadata"] = {"note": "theirs"}
+        f = tmp_path / "theirs.json"
+        f.write_text(json.dumps(exp))
+        return str(f)
+
+    @pytest.mark.parametrize("pid,did", [("a-premise", "z-derived"),
+                                         ("z-premise", "a-derived")])
+    def test_old_export_theirs_flags_in_either_id_order(self, db, tmp_path, pid, did):
+        api.add_node(pid, "premise v1", db_path=db)
+        api.add_node(did, "derived", sl=pid, db_path=db)
+        f = self._theirs_old_format(db, tmp_path, pid, did)
+        api.merge_networks(f, strategy="theirs", db_path=db)
+        assert suspects(db) == [(did, 0, pid)]
+
+    def test_old_export_theirs_keeps_local_flag(self, db, tmp_path):
+        api.add_node("p", "premise v1", db_path=db)
+        api.add_node("d", "derived", sl="p", db_path=db)
+        f = self._theirs_old_format(db, tmp_path, "p", "d")
+        rewrite_text(db, "p", "premise v2")
+        assert suspects(db) == [("d", 0, "p")]
+        api.merge_networks(f, strategy="theirs", db_path=db)
+        assert suspects(db) == [("d", 0, "p")]
+
+    def test_theirs_fingerprints_taken_when_theirs_wins(self, db, tmp_path):
+        """theirs recorded a review of the rewritten premise; theirs wins."""
+        api.add_node("p", "premise v1", db_path=db)
+        api.add_node("d", "derived", sl="p", db_path=db)
+        rewrite_text(db, "p", "premise v2")
+        exp = api.export_network(db_path=db)
+        exp["nodes"]["d"]["justifications"][0]["link_hashes"] = {
+            "p": compute_text_hash("premise v2")}
+        exp["nodes"]["d"]["metadata"] = {"note": "theirs"}
+        f = tmp_path / "theirs.json"
+        f.write_text(json.dumps(exp))
+        assert suspects(db) == [("d", 0, "p")]
+        api.merge_networks(str(f), strategy="theirs", db_path=db)
+        assert suspects(db) == []
+
+
+
 DETERMINISM_SCRIPT = r"""
 import json, sys
 from reasons import api
@@ -435,7 +540,8 @@ def test_property_against_oracle(seed, tmp_path):
 
     for step in range(30):
         ids = sorted(texts)
-        op = rng.choice(["premise", "derived", "justify", "rewrite", "review"]
+        op = rng.choice(["premise", "derived", "justify", "rewrite", "review",
+                         "replace"]
                         if ids else ["premise"])
         if op == "premise":
             nid = f"n{step}"
@@ -465,6 +571,27 @@ def test_property_against_oracle(seed, tmp_path):
             nid = rng.choice(sorted(written))
             net.review_links(nid)
             written[nid] = [[(x, texts[x]) for x, _ in links] for links in written[nid]]
+        elif op == "replace" and written:
+            # sync-agent replacing a node's justification list with new objects
+            nid = rng.choice(sorted(written))
+            others = [x for x in ids if x != nid]
+            new_list, new_written = [], []
+            for links in written[nid]:
+                if rng.random() < 0.5:
+                    ants, outs = new_links(others)
+                else:
+                    j = net.nodes[nid].justifications[len(new_list)]
+                    ants, outs = list(j.antecedents), list(j.outlist)
+                new_list.append(Justification(type="SL", antecedents=ants, outlist=outs))
+                new_written.append(ants + outs)
+            held = {}
+            for links in written[nid]:
+                for x, then in links:
+                    if x not in held or (held[x] == texts[x] and then != texts[x]):
+                        held[x] = then
+            _update_node_justifications(net, nid, new_list)
+            written[nid] = [[(x, held.get(x, texts[x])) for x in links]
+                            for links in new_written]
 
     truth_before = {nid: n.truth_value for nid, n in net.nodes.items()}
     got = [(s["node_id"], s["index"], s["link_id"]) for s in net.suspect_links()]

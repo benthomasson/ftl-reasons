@@ -842,6 +842,32 @@ class Network:
                 j.link_hashes[link_id] = new
         return written
 
+    def _carry_links(self, old: list, new: list) -> None:
+        """Carry fingerprints from a replaced justification list to its successor.
+
+        A fingerprint is replaced only by review-link: when a node's
+        justifications are replaced (sync-agent, merge), each link id of the
+        new list that has no fingerprint of its own takes the one recorded
+        for the same id in the old list, so a link to a node whose text
+        changed stays suspect whatever else the replacement changed. When
+        old justifications disagree, a fingerprint that no longer matches
+        the node's current text wins. Links never seen before are left for
+        _stamp_links to fill.
+        """
+        from .merkle import compute_text_hash
+        held: dict[str, str] = {}
+        for j in old:
+            for link_id, h in j.link_hashes.items():
+                if link_id not in self.nodes:
+                    continue
+                current = compute_text_hash(self.nodes[link_id].text)
+                if link_id not in held or (held[link_id] == current and h != current):
+                    held[link_id] = h
+        for j in new:
+            for link_id in dict.fromkeys(list(j.antecedents) + list(j.outlist)):
+                if link_id not in j.link_hashes and link_id in held:
+                    j.link_hashes[link_id] = held[link_id]
+
     def _suspect_in(self, j: Justification) -> list[tuple[str, str, str, str]]:
         """Links of one justification whose node text changed since stamping.
 
