@@ -2193,6 +2193,17 @@ def sync_agent(
         )
 
 
+def _restore_retraction(net, nid: str, ndata: dict) -> None:
+    """Export leaves out the retraction mark; a node exported OUT with a
+    retraction time was retracted. Retract it again even where its
+    justifications gave OUT when it was added (a node on a cycle is added
+    before what it rests on), or it would come IN once they are added."""
+    node = net.nodes[nid]
+    if (ndata.get("truth_value") == "OUT" and ndata.get("retracted_at")
+            and not node.metadata.get("_retracted")):
+        net.retract(nid)
+
+
 def import_json(json_file: str, db_path: str = DEFAULT_DB,
                 pg_conninfo=None, domain_id=None) -> dict:
     """Import a network from a JSON file (produced by export).
@@ -2275,6 +2286,7 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                             net.retract(nid)
                         else:
                             net.assert_node(nid)
+                    _restore_retraction(net, nid, ndata)
                     # Restore exact timestamps AFTER retract/assert to avoid overwrite
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
@@ -2320,6 +2332,7 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                             net.retract(nid)
                         else:
                             net.assert_node(nid)
+                    _restore_retraction(net, nid, ndata)
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
                     node.retracted_at = ndata.get("retracted_at", "")
