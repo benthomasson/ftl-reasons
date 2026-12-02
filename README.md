@@ -124,6 +124,13 @@ reasons export-markdown -o beliefs.md
 reasons check-stale
 # 5 fresh, 14 STALE (of 19 checked)
 
+# Check for premises rewritten since a justification was written
+# (a premise amended in place stays IN, so nothing is retracted)
+reasons check-links
+#   SUSPECT  kettle-boils j0 <- boiling-point (antecedent)
+# 1 suspect link(s) of 12 checked
+reasons review-link kettle-boils   # after re-reading the premise
+
 # Token-budgeted summary for context injection
 reasons compact --budget 500
 
@@ -183,6 +190,9 @@ reasons list --challenged
 | `reasons export` | Export network as JSON |
 | `reasons export-markdown` | Export as beliefs.md-compatible markdown (`-o FILE` to write) |
 | `reasons check-stale` | Check IN nodes for source file hash changes |
+| `reasons check-links` | List justifications whose antecedent or outlist text changed since written (exit 1 if any) |
+| `reasons review-link ID` | Clear suspect links of a node after review (`--index N` for one justification) |
+| `reasons stamp-links` | Take missing link fingerprints from current text (stores created before `check-links`) |
 | `reasons compact` | Token-budgeted summary (`--budget N`, `--no-truncate`) |
 
 ## Tests
