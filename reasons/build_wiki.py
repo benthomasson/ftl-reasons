@@ -5,6 +5,8 @@ Exports beliefs as interlinked markdown pages grouped by topic
 synthesize each topic page into a coherent narrative.
 """
 
+import hashlib
+import json
 import os
 import re
 import sys
@@ -242,10 +244,100 @@ def _linkify(content, current_page, node_to_page, all_ids):
 
 _RESERVED_SLUGS = {"index"}
 
+MANIFEST_NAME = ".build-wiki-manifest"
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_manifest(output_dir):
+    """The {file name: sha256} an earlier build recorded, or {} if none is readable."""
+    try:
+        with open(os.path.join(output_dir, MANIFEST_NAME)) as f:
+            files = json.load(f).get("files", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(files, dict):
+        return {}
+    return {k: v for k, v in files.items()
+            if isinstance(k, str) and isinstance(v, str)}
+
+
+def _owned_page_path(output_dir, name):
+    """Path of a manifest entry if it names a regular .md file directly in output_dir.
+
+    Returns None for anything else: absolute paths, subdirectories,
+    "..", symlinks, non-markdown names and the manifest itself.
+    """
+    if not name.endswith(".md") or os.path.basename(name) != name:
+        return None
+    if name in (".", "..", MANIFEST_NAME):
+        return None
+    path = os.path.join(output_dir, name)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(output_dir):
+        return None
+    return path
+
+
+def write_pages(output_dir, pages):
+    """Write pages to output_dir and remove the pages of an earlier build.
+
+    pages: {file name: text}. A file is removed only when the previous
+    manifest names it, this build does not write it, it is a regular
+    .md file directly in output_dir, and its content still has the hash
+    the manifest recorded (a page edited by hand is kept). Files the
+    tool did not write and anything outside output_dir are never
+    touched. The manifest then records the files this build wrote.
+
+    Returns {"removed": [names], "kept": [names listed but edited since]}.
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    previous = _read_manifest(output_dir)
+
+    written = {}
+    for name, text in pages.items():
+        data = text.encode("utf-8")
+        with open(os.path.join(output_dir, name), "wb") as f:
+            f.write(data)
+        written[name] = _sha256(data)
+
+    removed, kept = [], []
+    for name in sorted(previous):
+        if name in written:
+            continue
+        path = _owned_page_path(output_dir, name)
+        if path is None:
+            continue
+        with open(path, "rb") as f:
+            if _sha256(f.read()) != previous[name]:
+                kept.append(name)
+                continue
+        os.remove(path)
+        removed.append(name)
+
+    manifest = {
+        "about": "Files written by 'reasons build-wiki'; the next build "
+                 "removes those it no longer writes.",
+        "files": dict(sorted(written.items())),
+    }
+    tmp = os.path.join(output_dir, MANIFEST_NAME + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, os.path.join(output_dir, MANIFEST_NAME))
+
+    return {"removed": removed, "kept": kept}
+
 
 def build_wiki(node_details, groups, output_dir, model="", timeout=300,
                parallel=0):
     """Write index.md and per-group pages to output_dir.
+
+    Pages an earlier build wrote and this one does not are removed (see
+    write_pages); the result lists them under "removed".
 
     Args:
         node_details: {node_id: show_node dict}
@@ -256,6 +348,7 @@ def build_wiki(node_details, groups, output_dir, model="", timeout=300,
         parallel: number of concurrent LLM workers (0 = sequential)
     """
     os.makedirs(output_dir, exist_ok=True)
+    pages: dict[str, str] = {}
 
     used_slugs: dict[str, str] = {}
     label_to_file: dict[str, str] = {}
@@ -287,8 +380,7 @@ def build_wiki(node_details, groups, output_dir, model="", timeout=300,
     index_lines.append(f"*{total} beliefs across {len(groups)} pages*")
     index_lines.append("")
 
-    with open(os.path.join(output_dir, "index.md"), "w") as f:
-        f.write("\n".join(index_lines))
+    pages["index.md"] = "\n".join(index_lines)
 
     total_groups = len(groups)
     generated_content: dict[str, str] = {}
@@ -343,7 +435,8 @@ def build_wiki(node_details, groups, output_dir, model="", timeout=300,
         page_text = "\n".join(page_lines)
         page_text = _linkify(page_text, page_file, node_to_page,
                              node_details.keys())
-        with open(os.path.join(output_dir, page_file), "w") as f:
-            f.write(page_text)
+        pages[page_file] = page_text
 
-    return {"output_dir": output_dir, "pages": len(groups), "total_nodes": total}
+    cleanup = write_pages(output_dir, pages)
+    return {"output_dir": output_dir, "pages": len(groups), "total_nodes": total,
+            **cleanup}
