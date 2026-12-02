@@ -253,3 +253,35 @@ class TestImportKeepsALabellingOfACycle:
         net.add_node("x", "X", justifications=[Justification(type="SL", outlist=["y"])])
         assert (net.nodes["x"].truth_value, net.nodes["y"].truth_value) == ("OUT", "IN")
         assert self._round_trip(net, tmp_path) == {"x": "OUT", "y": "IN"}
+
+
+class TestImportKeepsARetraction:
+
+    def test_retracted_node_on_a_cycle_stays_retracted(self, tmp_path):
+        """a: (b); b: (a) or (p); retract a. Import adds a before b (a cycle),
+        when a is OUT as exported and so not retracted; b then brings it IN
+        unless import retracts it again from its exported retracted_at."""
+        from reasons.storage import Storage
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["b"])])
+        net.add_node("b", "B", justifications=[
+            Justification(type="SL", antecedents=["a"]),
+            Justification(type="SL", antecedents=["p"]),
+        ])
+        net.retract("a")
+        assert (net.nodes["a"].truth_value, net.nodes["b"].truth_value) == ("OUT", "IN")
+        src = str(tmp_path / "src.db")
+        dst = str(tmp_path / "dst.db")
+        store = Storage(src)
+        store.save(net)
+        store.close()
+        json_file = tmp_path / "export.json"
+        json_file.write_text(json.dumps(api.export_network(db_path=src)))
+        api.import_json(str(json_file), db_path=dst)
+        store = Storage(dst)
+        back = store.load()
+        store.close()
+        assert back.nodes["a"].truth_value == "OUT"
+        assert back.nodes["a"].metadata.get("_retracted") is True
+        assert back.nodes["b"].truth_value == "IN"
