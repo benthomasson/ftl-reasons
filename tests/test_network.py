@@ -521,3 +521,61 @@ class TestPropagationReachesAFixedPoint:
         net.remove_justification("a", 0)
         warnings = [e for e in net.log if e["action"] == "warn"]
         assert warnings and "do not settle" in warnings[-1]["value"]
+
+
+class TestRetractedNodeUnderJustificationEdits:
+    """A retracted node is OUT until a new reason or an assert ends the
+    retraction; editing its justifications never leaves it IN and marked."""
+
+    def test_added_justification_ends_the_retraction(self):
+        """d: p. Retract d, add the justification (p) to d, retract p: d
+        must follow p (it stayed IN while still marked retracted)."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.retract("d")
+        result = net.add_justification("d", Justification(type="SL", antecedents=["p"]))
+        assert result["new_truth_value"] == "IN"
+        assert "_retracted" not in net.nodes["d"].metadata
+        net.retract("p")
+        assert net.nodes["d"].truth_value == "OUT"
+        net.assert_node("p")
+        assert net.nodes["d"].truth_value == "IN"
+
+    def test_removed_justification_keeps_the_retraction(self):
+        """d: (p) or (q). Retract d, remove one justification: d stays
+        retracted and OUT, and assert brings it back by the other."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("q", "Q")
+        net.add_node("d", "D", justifications=[
+            Justification(type="SL", antecedents=["p"]),
+            Justification(type="SL", antecedents=["q"]),
+        ])
+        net.retract("d")
+        result = net.remove_justification("d", 0)
+        assert result["new_truth_value"] == "OUT"
+        assert net.nodes["d"].truth_value == "OUT"
+        assert net.nodes["d"].metadata.get("_retracted") is True
+        net.assert_node("d")
+        assert net.nodes["d"].truth_value == "IN"
+
+    def test_supersede_keeps_a_retracted_premise_out(self):
+        """A retracted premise superseded by a node that is OUT stays OUT."""
+        net = Network()
+        net.add_node("old", "Old")
+        net.add_node("new", "New")
+        net.retract("new")
+        net.retract("old")
+        net.supersede("old", "new")
+        assert net.nodes["old"].truth_value == "OUT"
+
+    def test_propagate_turns_a_retracted_node_out(self):
+        """A node stored IN with the retraction mark (left by the defect
+        above in older databases) is OUT after recompute_all."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.nodes["d"].metadata["_retracted"] = True
+        assert "d" in net.recompute_all()
+        assert net.nodes["d"].truth_value == "OUT"
