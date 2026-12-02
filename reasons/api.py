@@ -1726,7 +1726,7 @@ def migrate_retract_to_defeaters(
 
             # Clear the string-based retract metadata
             node.metadata.pop("retract_reason", None)
-            node.metadata.pop("_retracted", None)
+            net._clear_retraction(node)
 
             migrated.append({
                 "id": nid,
@@ -1956,6 +1956,7 @@ def export_network(visible_to: list[str] | None = None, db_path: str = DEFAULT_D
                 "reviewed_at": n.reviewed_at,
                 "verified_at": n.verified_at,
                 "retracted_at": n.retracted_at,
+                "retracted": bool(n.metadata.get("_retracted")),
             }
             for nid, n in sorted(net.nodes.items())
             if visible_to is None or _is_visible(n, visible_to)
@@ -2193,18 +2194,33 @@ def sync_agent(
         )
 
 
+def _exported_retraction(ndata: dict) -> bool:
+    """Whether an exported node records a retraction.
+
+    Export records the retraction mark as "retracted" with the retraction
+    time; an export written before the mark was exported has the time
+    alone, which is read instead. A premise exported OUT can only be
+    retracted. A derived node exported OUT without a retraction is OUT by
+    its justifications."""
+    if ndata.get("truth_value") != "OUT":
+        return False
+    if "retracted" in ndata:
+        recorded = bool(ndata["retracted"])
+    else:
+        recorded = bool(ndata.get("retracted_at"))
+    return recorded or not ndata.get("justifications")
+
+
 def _restore_retraction(net, nid: str, ndata: dict) -> None:
-    """Export leaves out the retraction mark, and records a retraction as
-    the retraction time of a node exported OUT; a premise exported OUT can
-    only be retracted. Retract such a node again, also where its
-    justifications gave OUT when it was added (a node on a cycle is added
-    before what it rests on), or it would come IN once they are added. Any
-    other node is not retracted: a derived node exported OUT without a
-    retraction time takes the value its justifications give, and the
-    exported labelling is restored after all nodes are added."""
+    """Retract a node the export records as retracted (_exported_retraction)
+    again, also where its justifications gave OUT when it was added (a node
+    on a cycle is added before what it rests on), or it would come IN once
+    they are added. Any other node is not retracted: a derived node
+    exported OUT without a retraction takes the value its justifications
+    give, and the exported labelling is restored after all nodes are
+    added."""
     node = net.nodes[nid]
-    if (ndata.get("truth_value") == "OUT" and not node.metadata.get("_retracted")
-            and (ndata.get("retracted_at") or not node.justifications)):
+    if not node.metadata.get("_retracted") and _exported_retraction(ndata):
         net.retract(nid)
 
 
@@ -3820,6 +3836,10 @@ def _compute_sync_diff(db_nodes, disk_nodes):
         elif in_db and in_file:
             db_node = db_nodes[nid]
             file_node = disk_nodes[nid]
+            if "retracted" not in file_node:
+                # A file exported before the retraction mark was: the
+                # retraction time it holds stands for the mark.
+                db_node = {k: v for k, v in db_node.items() if k != "retracted"}
             if db_node.get("text") != file_node.get("text"):
                 changed.append((nid, "text"))
             elif db_node.get("truth_value") != file_node.get("truth_value"):
