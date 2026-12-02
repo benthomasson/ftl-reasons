@@ -707,10 +707,14 @@ def wide_apply(state, model, op):
         back = store.load()
         store.close()
         assert set(back.nodes) == set(net.nodes), "import lost nodes"
-        problem = check_fixed_point(back, model) if not any(
+        same_marks = not any(
             x.metadata.get("_retracted") != back.nodes[n].metadata.get("_retracted")
-            for n, x in net.nodes.items()) else None
-        assert problem is None, f"imported network: {problem}"
+            for n, x in net.nodes.items())
+        if same_marks:
+            problem = check_fixed_point(back, model)
+            assert problem is None, f"imported network: {problem}"
+            if not unsettled_nodes(net):
+                assert actual(back) == actual(net), "a consistent export came back with other values"
         return True, None
     if kind == "what_if":
         if not model.has(op[1]):
