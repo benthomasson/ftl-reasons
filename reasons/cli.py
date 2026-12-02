@@ -2544,6 +2544,13 @@ def cmd_build_wiki(args):
     if result.get("kept"):
         print(f"  Kept {len(result['kept'])} page(s) of an earlier build edited since: "
               f"{', '.join(result['kept'])}")
+    if result.get("left"):
+        print(f"  No pages written, so nothing was removed: {len(result['left'])} "
+              f"page(s) of an earlier build left in place: {', '.join(result['left'])}")
+    if result.get("overwritten"):
+        print(f"  Overwrote {len(result['overwritten'])} file(s) no earlier build "
+              f"recorded: {', '.join(result['overwritten'])} (not recorded, so no "
+              "later build removes them)")
     if model:
         from .llm import format_cost_summary
         cost = format_cost_summary()
@@ -3944,10 +3951,12 @@ def main():
     p = sub.add_parser(
         "build-wiki", help="Export beliefs as interlinked markdown wiki pages",
         description="Export beliefs as interlinked markdown wiki pages. Each build "
-                    "records the files it writes in DIR/.build-wiki-manifest and "
-                    "removes the pages an earlier build wrote that this build no "
-                    "longer writes. It never removes a file it did not write, a "
-                    "page edited since it was written, or anything outside DIR.")
+                    "records the files it creates in DIR/.build-wiki-manifest and "
+                    "removes the pages an earlier build created that this build no "
+                    "longer writes. It never removes a file it did not create, a "
+                    "page edited since it was written, or anything outside DIR; a "
+                    "build that finds no beliefs removes nothing. A file of yours "
+                    "at a page's name is overwritten, reported, and not recorded.")
     p.add_argument("-o", "--output", default="wiki", metavar="DIR",
                    help="Output directory (default: wiki)")
     p.add_argument("-m", "--model", default=None,
