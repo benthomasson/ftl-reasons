@@ -8,6 +8,10 @@ test keeps its own model of the network (justifications and retractions
 as the operations state them) and recomputes every value from scratch
 after each step, independently of the network's propagation.
 
+A cycle through an outlist may have no consistent value; the network then
+marks the nodes of that cycle unsettled, and the test checks that no
+labelling of them exists given the rest.
+
 Only the standard library is used: random with fixed seeds. A failure
 prints its seed and the shortest operation list found by dropping
 operations one at a time. REASONS_PROPERTY_SEEDS raises the number of
@@ -15,6 +19,7 @@ seeds for a longer run, e.g. REASONS_PROPERTY_SEEDS=5000.
 """
 
 import copy
+import itertools
 import os
 import random
 
@@ -253,26 +258,30 @@ def check_definition(net, model):
     return None
 
 
-def stopped(net):
-    """True once a propagation pass stopped on a cycle through an outlist."""
-    return any(e["action"] == "warn" and "do not settle" in e["value"] for e in net.log)
+UNSETTLED_CHECK_LIMIT = 12  # exhaustive check of unsettled nodes, 2**12 labellings at most
 
 
-def check_fixed_point(net, model, after_a_stop=False):
+def unsettled_nodes(net):
+    return sorted(n for n, x in net.nodes.items() if x.metadata.get("_unsettled"))
+
+
+def check_fixed_point(net, model):
     """With cycles there is no creation order; every value must agree with
-    the definition evaluated on the current values (a fixed point). Once a
-    pass has stopped on a cycle through an outlist, the values it left are
-    known not to settle when the cycle is removed (see
-    test_values_left_by_a_cycle_through_an_outlist_settle_once_it_is_removed),
-    so the rest of that sequence is not checked unless after_a_stop."""
-    if model.negative_cycle():
-        return None
-    if stopped(net) and not after_a_stop:
-        return None
+    the definition evaluated on the current values (a fixed point), except
+    at nodes the network marks unsettled, which must have no consistent
+    labelling given the values of all other nodes."""
     got = actual(net)
-    wrong = [nid for nid in model.order if model.value(nid, got) != got[nid]]
+    unsettled = unsettled_nodes(net)
+    wrong = [nid for nid in model.order
+             if nid not in unsettled and model.value(nid, got) != got[nid]]
     if wrong:
         return f"not a fixed point of the definition at {wrong}"
+    if unsettled and len(unsettled) <= UNSETTLED_CHECK_LIMIT:
+        trial = dict(got)
+        for labels in itertools.product(("IN", "OUT"), repeat=len(unsettled)):
+            trial.update(zip(unsettled, labels))
+            if all(model.value(n, trial) == trial[n] for n in unsettled):
+                return f"marked unsettled {unsettled} but {dict(zip(unsettled, labels))} is consistent"
     return None
 
 
@@ -307,17 +316,15 @@ def test_every_value_follows_the_definition_after_every_step():
 
 def test_cyclic_networks_reach_a_fixed_point_after_every_step():
     """Justifications added later may name any node, as the API allows,
-    so cycles form; networks with a cycle through an outlist are not
-    checked (they may have no consistent assignment)."""
-    checked = 0
+    so cycles form, through outlists too."""
+    with_outlist_cycle = 0
     for seed in SEEDS:
         ops = generate(random.Random(seed), N_OPS, cyclic=True)
         _, model = build(ops)
-        if not model.negative_cycle():
-            checked += 1
+        with_outlist_cycle += model.negative_cycle()
         if first_divergence(ops, check_fixed_point):
             pytest.fail(report(seed, ops, check_fixed_point))
-    assert checked > N_SEEDS // 4
+    assert with_outlist_cycle > N_SEEDS // 10
 
 
 def test_retract_and_assert_of_derived_nodes_follow_the_definition():
@@ -452,26 +459,23 @@ def test_asserting_a_derived_node_agrees_with_propagate():
     assert asserted == net.nodes["d"].truth_value
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "a propagation that stops on a cycle through an outlist leaves the nodes it "
-    "could not settle as they were; removing the cycle later re-evaluates only what "
-    "the removal changes, so they stay inconsistent until propagate (recompute_all)"))
 def test_values_left_by_a_cycle_through_an_outlist_settle_once_it_is_removed():
     """n3: (n1, n0 unless n2); n4: (n1 unless n3). Adding (n4) to n3 closes
     the cycle n3 -> n4 -> n3 through an outlist, which has no consistent
-    value; propagation stops with a warning and n4 waits to change. Removing
-    that justification leaves n3 OUT as it was, so nothing propagates and
-    n4 stays OUT although its justification holds. A sound treatment would
-    persist the unsettled nodes or re-evaluate everything downstream of the
-    edited node, larger than this change."""
+    value: both are left OUT and marked unsettled. Removing that
+    justification leaves n3 OUT as it was; the mark makes the removal label
+    the component again, so n4 comes IN."""
     net, model = build([
         ("premise", "n0"), ("premise", "n1"),
         ("derived", "n2", [(["n0", "n1"], []), (["n1"], [])]),
         ("derived", "n3", [(["n1", "n0"], ["n2"])]),
         ("derived", "n4", [(["n1"], ["n3"])]),
         ("justify", "n3", ["n4"], []),
-        ("unjustify", "n3", 1),
     ])
-    assert stopped(net)
-    problem = check_fixed_point(net, model, after_a_stop=True)
-    assert problem is None, problem
+    assert unsettled_nodes(net) == ["n3", "n4"]
+    assert check_fixed_point(net, model) is None
+    apply(net, model, ("unjustify", "n3", 1))
+    assert unsettled_nodes(net) == []
+    assert net.nodes["n4"].truth_value == "IN"
+    assert check_fixed_point(net, model) is None
+

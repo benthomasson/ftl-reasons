@@ -1172,15 +1172,26 @@ class TestAddJustificationOutlistCycle:
         assert code == 1
         assert "own justification" in err
 
-    def test_cycle_through_outlist_warned(self, db_path):
+    def test_cycle_through_outlist_without_labelling_warned(self, db_path):
         run_cli("init", db_path=db_path)
         run_cli("add", "p", "P", db_path=db_path)
         run_cli("add", "a", "A", "--sl", "p", db_path=db_path)
         run_cli("add", "b", "B", "--sl", "a", db_path=db_path)
-        out, err, code = run_cli("add-justification", "a", "--sl", "p", "--unless", "b",
-                                 db_path=db_path)
+        run_cli("add-justification", "a", "--sl", "p", "--unless", "b", db_path=db_path)
+        out, err, code = run_cli("remove-justification", "a", "0", db_path=db_path)
         assert code == 0
-        assert "Warning:" in out and "a -> b -> a" in out
+        assert "Warning: no consistent value for a, b" in out
+
+    def test_supersede_by_a_dependent_warned_and_unchanged_not_listed(self, db_path):
+        """n: (o); supersede o by n: no labelling; the output names the
+        cycle and lists as changed only nodes whose value changed."""
+        run_cli("init", db_path=db_path)
+        run_cli("add", "o", "O", db_path=db_path)
+        run_cli("add", "n", "N", "--sl", "o", db_path=db_path)
+        out, err, code = run_cli("supersede", "o", "n", db_path=db_path)
+        assert code == 0
+        assert "Warning: no consistent value for n, o" in out
+        assert "Changed: o, n" in out or "Changed: n, o" in out
 
 
 class TestRetractRestorationHints:

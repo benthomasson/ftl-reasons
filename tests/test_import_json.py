@@ -190,3 +190,27 @@ class TestImportJson:
         # Import again — should skip existing
         result = api.import_json(json_file, db_path=db)
         assert result["nodes_imported"] == 0
+
+
+class TestImportOwnOutlist:
+
+    def test_store_with_a_node_in_its_own_outlist_round_trips(self, tmp_path):
+        """A store may hold a node in its own outlist (written by an older
+        version, which accepted it). Its export must import, not raise."""
+        from reasons.storage import Storage
+        src = str(tmp_path / "src.db")
+        dst = str(tmp_path / "dst.db")
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("a", "A")
+        net.nodes["a"].justifications.append(
+            Justification(type="SL", antecedents=["p"], outlist=["a"]))
+        net._rebuild_dependents()
+        store = Storage(src)
+        store.save(net)
+        store.close()
+        json_file = tmp_path / "export.json"
+        json_file.write_text(json.dumps(api.export_network(db_path=src)))
+        result = api.import_json(str(json_file), db_path=dst)
+        assert result["nodes_imported"] == 2
+        assert api.show_node("a", db_path=dst)["justifications"]
