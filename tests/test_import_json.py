@@ -285,3 +285,30 @@ class TestImportKeepsARetraction:
         assert back.nodes["a"].truth_value == "OUT"
         assert back.nodes["a"].metadata.get("_retracted") is True
         assert back.nodes["b"].truth_value == "IN"
+
+    def test_node_exported_out_without_a_retraction_is_not_retracted(self, tmp_path):
+        """a; z: (a unless c); c: (a unless z): an even cycle exported with z IN,
+        c OUT and no retraction. Import adds c first (its id sorts first),
+        when it is IN; it must not be retracted to match the export, or it
+        stays OUT once z is retracted."""
+        src = str(tmp_path / "src.db")
+        dst = str(tmp_path / "dst.db")
+        api.add_node("a", "a", db_path=src)
+        api.add_node("z", "z", sl="a", db_path=src)
+        api.add_node("c", "c", sl="a", unless="z", db_path=src)
+        api.add_justification("z", sl="a", unless="c", db_path=src)
+        exported = api.export_network(db_path=src)
+        assert exported["nodes"]["c"]["truth_value"] == "OUT"
+        assert not exported["nodes"]["c"].get("retracted_at")
+        json_file = tmp_path / "export.json"
+        json_file.write_text(json.dumps(exported))
+        api.import_json(str(json_file), db_path=dst)
+        from reasons.storage import Storage
+        store = Storage(dst)
+        back = store.load()
+        store.close()
+        assert "_retracted" not in back.nodes["c"].metadata
+        assert {n: x.truth_value for n, x in back.nodes.items()} == {"a": "IN", "z": "IN", "c": "OUT"}
+        api.retract_node("z", db_path=src)
+        api.retract_node("z", db_path=dst)
+        assert api.export_network(db_path=dst)["nodes"]["c"]["truth_value"] == "IN"
