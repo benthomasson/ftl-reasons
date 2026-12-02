@@ -630,3 +630,59 @@ class TestAssertDerivedNode:
         assert net.nodes["d"].truth_value == "OUT"
         net.assert_node("p")
         assert net.nodes["d"].truth_value == "IN"
+
+
+class TestOwnOutlist:
+    """A node in the outlist of its own justification is refused; a longer
+    cycle through an outlist is reported."""
+
+    def test_add_node_refuses_its_own_outlist(self):
+        net = Network()
+        net.add_node("p", "P")
+        with pytest.raises(ValueError, match="own justification"):
+            net.add_node("a", "A", justifications=[
+                Justification(type="SL", antecedents=["p"], outlist=["a"]),
+            ])
+        assert "a" not in net.nodes
+        assert net.nodes["p"].dependents == set()
+
+    def test_add_justification_refuses_its_own_outlist(self):
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
+        with pytest.raises(ValueError, match="own justification"):
+            net.add_justification("a", Justification(type="SL", antecedents=["p"], outlist=["a"]))
+        assert len(net.nodes["a"].justifications) == 1
+        assert "a" not in net.nodes["a"].dependents
+
+    def test_cycle_through_an_outlist_is_reported(self):
+        """b: a; adding (p unless b) to a closes a -> b -> a through b's
+        place in a's outlist."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["a"])])
+        result = net.add_justification(
+            "a", Justification(type="SL", antecedents=["p"], outlist=["b"]))
+        assert "a -> b -> a" in result["warning"]
+        assert any(e["action"] == "warn" and "cycle" in e["value"] for e in net.log)
+
+    def test_cycle_closed_by_an_antecedent_is_reported(self):
+        """c: (p unless b); adding (c) to b closes b -> c -> b, where the
+        outlist reference is the old one."""
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_node("c", "C", justifications=[
+            Justification(type="SL", antecedents=["p"], outlist=["b"]),
+        ])
+        result = net.add_justification("b", Justification(type="SL", antecedents=["c"]))
+        assert "b -> c -> b" in result["warning"]
+
+    def test_cycle_of_antecedents_only_is_not_reported(self):
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("a", "A", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_node("b", "B", justifications=[Justification(type="SL", antecedents=["a"])])
+        result = net.add_justification("a", Justification(type="SL", antecedents=["b"]))
+        assert "warning" not in result

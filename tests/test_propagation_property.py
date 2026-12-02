@@ -177,6 +177,10 @@ def apply(net, model, op):
         ants, outs = op[2], op[3]
         if not model.has(nid, *ants, *outs) or not model.justs[nid]:
             return False
+        if nid in outs:  # refused: a node in its own outlist
+            with pytest.raises(ValueError):
+                net.add_justification(nid, Justification(type="SL", antecedents=list(ants), outlist=list(outs)))
+            return False
         net.add_justification(nid, Justification(type="SL", antecedents=list(ants), outlist=list(outs)))
         model.justs[nid].append((list(ants), list(outs)))
         model.retracted.discard(nid)  # a new reason ends a retraction
@@ -426,3 +430,27 @@ def test_asserting_a_derived_node_agrees_with_propagate():
     asserted = net.nodes["d"].truth_value
     net.recompute_all()
     assert asserted == net.nodes["d"].truth_value
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "a propagation that stops on a cycle through an outlist leaves the nodes it "
+    "could not settle as they were; removing the cycle later re-evaluates only what "
+    "the removal changes, so they stay inconsistent until propagate (recompute_all)"))
+def test_values_left_by_a_cycle_through_an_outlist_settle_once_it_is_removed():
+    """n3: (n1, n0 unless n2); n4: (n1 unless n3). Adding (n4) to n3 closes
+    the cycle n3 -> n4 -> n3 through an outlist, which has no consistent
+    value; propagation stops with a warning and n4 waits to change. Removing
+    that justification leaves n3 OUT as it was, so nothing propagates and
+    n4 stays OUT although its justification holds. A sound treatment would
+    persist the unsettled nodes or re-evaluate everything downstream of the
+    edited node, larger than this change."""
+    net, model = build([
+        ("premise", "n0"), ("premise", "n1"),
+        ("derived", "n2", [(["n0", "n1"], []), (["n1"], [])]),
+        ("derived", "n3", [(["n1", "n0"], ["n2"])]),
+        ("derived", "n4", [(["n1"], ["n3"])]),
+        ("justify", "n3", ["n4"], []),
+        ("unjustify", "n3", 1),
+    ])
+    assert any("do not settle" in e["value"] for e in net.log if e["action"] == "warn")
+    assert check_fixed_point(net, model) is None, check_fixed_point(net, model)
