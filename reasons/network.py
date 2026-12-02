@@ -1044,10 +1044,12 @@ class Network:
         """The value the definition gives a node after an edit of it.
 
         A node a user has retracted is OUT, whatever its justifications
-        say, until it is asserted; a premise is otherwise IN; a derived
-        node is IN where some justification is valid.
+        say, until it is asserted, and has no supporting justification; a
+        premise is otherwise IN; a derived node is IN where some
+        justification is valid.
         """
         if node.metadata.get("_retracted"):
+            node.supporting_justification = None
             return "OUT"
         if not node.justifications:
             return "IN"
