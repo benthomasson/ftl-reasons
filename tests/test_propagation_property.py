@@ -277,17 +277,9 @@ def build(ops):
 
 SEEDS = range(N_SEEDS)
 
-DEFECT_STALE_VISITED = (
-    "Network._propagate never re-evaluates a node that already changed in the same "
-    "propagation, so a node evaluated before one of its antecedents is updated keeps "
-    "a stale value (see test_propagation_reevaluates_a_node_whose_antecedent_changes_later)"
-)
-
-
 # --- the promise, after every step ---------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason=DEFECT_STALE_VISITED)
 def test_every_value_follows_the_definition_after_every_step():
     """Acyclic networks: add, add-justification, remove-justification,
     retract and assert of premises, what-if."""
@@ -297,7 +289,6 @@ def test_every_value_follows_the_definition_after_every_step():
             pytest.fail(report(seed, ops, check_definition))
 
 
-@pytest.mark.xfail(strict=False, reason=DEFECT_STALE_VISITED)
 def test_cyclic_networks_reach_a_fixed_point_after_every_step():
     """Justifications added later may name any node, as the API allows,
     so cycles form; networks with a cycle through an outlist are not
@@ -356,7 +347,6 @@ def test_save_and_load_keep_every_value(tmp_path):
         assert actual(loaded) == actual(net), f"seed {seed}"
 
 
-@pytest.mark.xfail(strict=False, reason=DEFECT_STALE_VISITED)
 def test_retract_and_reassert_a_premise_restores_every_value():
     for seed in SEEDS:
         rng = random.Random(seed)
@@ -373,15 +363,15 @@ def test_retract_and_reassert_a_premise_restores_every_value():
         assert not changed, f"seed {seed}, premise {premise}: (before, after) {changed}"
 
 
-# --- defects found by the tests above, kept as expected failures ---------
+# --- minimal cases of defects found by the tests above --------------------
 
 
-@pytest.mark.xfail(strict=True, reason=DEFECT_STALE_VISITED)
 def test_propagation_reevaluates_a_node_whose_antecedent_changes_later():
     """p, q premises; b: p; a: b; x: (a) or (q unless p). Retract p, then
     assert p. Propagation reaches x from p before a is restored (a is two
-    hops from p), sets x OUT, marks it visited, and never returns to it.
-    The definition says x is IN (a is IN). Fails in every iteration order."""
+    hops from p) and sets x OUT; x must be evaluated again once a is IN.
+    The definition says x is IN (a is IN). Failed in every iteration order
+    while propagation evaluated each node at most once per pass."""
     ops = [
         ("premise", "p"), ("premise", "q"),
         ("derived", "b", [(["p"], [])]),
