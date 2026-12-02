@@ -2194,13 +2194,17 @@ def sync_agent(
 
 
 def _restore_retraction(net, nid: str, ndata: dict) -> None:
-    """Export leaves out the retraction mark; a node exported OUT with a
-    retraction time was retracted. Retract it again even where its
+    """Export leaves out the retraction mark, and records a retraction as
+    the retraction time of a node exported OUT; a premise exported OUT can
+    only be retracted. Retract such a node again, also where its
     justifications gave OUT when it was added (a node on a cycle is added
-    before what it rests on), or it would come IN once they are added."""
+    before what it rests on), or it would come IN once they are added. Any
+    other node is not retracted: a derived node exported OUT without a
+    retraction time takes the value its justifications give, and the
+    exported labelling is restored after all nodes are added."""
     node = net.nodes[nid]
-    if (ndata.get("truth_value") == "OUT" and ndata.get("retracted_at")
-            and not node.metadata.get("_retracted")):
+    if (ndata.get("truth_value") == "OUT" and not node.metadata.get("_retracted")
+            and (ndata.get("retracted_at") or not node.justifications)):
         net.retract(nid)
 
 
@@ -2279,13 +2283,7 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                         created_at=ndata.get("created_at", ""),
                         updated_at=ndata.get("updated_at", ""),
                     )
-                    # Restore exact truth value (may differ from computed if retracted)
-                    target_tv = ndata.get("truth_value", "IN")
-                    if node.truth_value != target_tv:
-                        if target_tv == "OUT":
-                            net.retract(nid)
-                        else:
-                            net.assert_node(nid)
+                    # Restore a retraction the export records
                     _restore_retraction(net, nid, ndata)
                     # Restore exact timestamps AFTER retract/assert to avoid overwrite
                     node.reviewed_at = ndata.get("reviewed_at", "")
@@ -2326,12 +2324,6 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                         created_at=ndata.get("created_at", ""),
                         updated_at=ndata.get("updated_at", ""),
                     )
-                    target_tv = ndata.get("truth_value", "IN")
-                    if node.truth_value != target_tv:
-                        if target_tv == "OUT":
-                            net.retract(nid)
-                        else:
-                            net.assert_node(nid)
                     _restore_retraction(net, nid, ndata)
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
