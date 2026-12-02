@@ -82,6 +82,7 @@ def _update_node_justifications(network, node_id, new_justifications):
     """Replace justifications on an existing node, fixing dependent registrations."""
     network.nodes[node_id].justifications = new_justifications
     network._rebuild_dependents()
+    network.stamp_links([node_id])
 
 
 # ---------------------------------------------------------------------------

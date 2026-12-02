@@ -564,6 +564,8 @@ def cmd_show(args):
             ants = ", ".join(j["antecedents"])
             label = f" [{j['label']}]" if j["label"] else ""
             print(f"  {j['type']}({ants}){label}")
+            if j.get("suspect"):
+                print(f"    suspect: {', '.join(j['suspect'])} (text changed since this justification was written)")
     else:
         print("\nPremise (no justifications)")
 
@@ -681,6 +683,8 @@ def cmd_explain(args):
             line += f" — failed: {', '.join(step['failed_antecedents'])}"
         if "violated_outlist" in step:
             line += f" — violated unless: {', '.join(step['violated_outlist'])}"
+        if "suspect" in step:
+            line += f" — suspect: {', '.join(step['suspect'])}"
         if step.get("label"):
             line += f" [{step['label']}]"
         print(line)
@@ -1195,6 +1199,45 @@ def cmd_check_integrity(args):
         sys.exit(1)
     else:
         print("All Merkle hashes verified — no mutations detected")
+
+
+def cmd_check_links(args):
+    _require_sqlite(args, "check-links")
+    result = api.check_links(db_path=args.db)
+
+    for item in result["suspect"]:
+        print(f"  SUSPECT  {item['node_id']} j{item['index']} <- {item['link_id']} ({item['role']})")
+        print(f"           text hash: {item['old_hash']} -> {item['new_hash']}")
+        print()
+
+    if result["unstamped"]:
+        print(f"Unstamped links: {result['unstamped']} (run 'reasons stamp-links' to take fingerprints)")
+
+    count = result["suspect_count"]
+    print(f"{count} suspect link(s) of {result['checked']} checked")
+    if count:
+        print("Re-read the changed premises, then run 'reasons review-link NODE' to clear.")
+        sys.exit(1)
+
+
+def cmd_review_link(args):
+    _require_sqlite(args, "review-link")
+    try:
+        result = api.review_link(args.node_id, index=args.index, db_path=args.db)
+    except (KeyError, IndexError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    scope = "all justifications" if result["index"] is None else f"justification {result['index']}"
+    if result["restamped"]:
+        print(f"Reviewed {result['node_id']} ({scope}): re-stamped {', '.join(result['restamped'])}")
+    else:
+        print(f"Reviewed {result['node_id']} ({scope}): no link had changed")
+
+
+def cmd_stamp_links(args):
+    _require_sqlite(args, "stamp-links")
+    result = api.stamp_links(db_path=args.db)
+    print(f"Links stamped: {result['stamped']}")
 
 
 def cmd_backfill_hashes(args):
@@ -3678,6 +3721,16 @@ def main():
     # backfill-hashes
     p = sub.add_parser("backfill-hashes", help="Compute Merkle hashes for nodes/justifications missing them")
 
+    # check-links / review-link / stamp-links
+    p = sub.add_parser("check-links",
+                       help="List justifications whose antecedent or outlist text changed since written")
+    p = sub.add_parser("review-link", help="Clear suspect links of a node after re-reading its premises")
+    p.add_argument("node_id", help="Node whose justification links were reviewed")
+    p.add_argument("--index", type=int, default=None,
+                   help="Review only this justification (default: all)")
+    p = sub.add_parser("stamp-links",
+                       help="Take missing link fingerprints from current text (never overwrites)")
+
     # pin-sources
     p = sub.add_parser("pin-sources", help="Pin source links to git commit SHA")
     p.add_argument("--force", action="store_true",
@@ -4147,6 +4200,9 @@ def main():
         "check-stale": cmd_check_stale,
         "check-integrity": cmd_check_integrity,
         "backfill-hashes": cmd_backfill_hashes,
+        "check-links": cmd_check_links,
+        "review-link": cmd_review_link,
+        "stamp-links": cmd_stamp_links,
         "pin-sources": cmd_pin_sources,
         "pin-update": cmd_pin_update,
         "pin-lines": cmd_pin_lines,
