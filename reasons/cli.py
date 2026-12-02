@@ -3754,8 +3754,10 @@ def main():
                     "reported as MOVED and does not count as stale. A pin made "
                     "before lines hashes existed is checked against the whole "
                     "file until it has one; --git reads its pinned text from "
-                    "the pinned commit and stores the hash, so both ways then "
-                    "agree. Binary or non-UTF-8 files are checked whole.")
+                    "the pinned commit and, where that text still stands at the "
+                    "pinned lines, reads the node fresh and stores the hash, so "
+                    "both ways then agree. Binary or non-UTF-8 files are checked "
+                    "whole.")
     p.add_argument("--upgrade-hashes", action="store_true",
                    help="Upgrade truncated hashes to full length in place, and store "
                         "a lines hash for nodes pinned to lines whose file is unchanged")
