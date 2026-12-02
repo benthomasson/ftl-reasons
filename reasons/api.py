@@ -1465,6 +1465,7 @@ def defeat_justification(
 
         if defeater_id not in justification.outlist:
             justification.outlist.append(defeater_id)
+        net._stamp_links(justification)
         defeater.dependents.add(node_id)
         node.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -1599,6 +1600,7 @@ def defeat_with_scope(
 
         if defeater_id not in justification.outlist:
             justification.outlist.append(defeater_id)
+        net._stamp_links(justification)
         defeater.dependents.add(node_id)
         node.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -1701,6 +1703,7 @@ def migrate_retract_to_defeaters(
             justification = node.justifications[satisfied_idx]
             if defeater_id not in justification.outlist:
                 justification.outlist.append(defeater_id)
+            net._stamp_links(justification)
             defeater.dependents.add(nid)
             node.updated_at = datetime.now(timezone.utc).isoformat(
                 timespec="seconds"
