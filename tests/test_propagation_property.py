@@ -278,6 +278,9 @@ def check_fixed_point(net, model):
              if nid not in unsettled and model.value(nid, got) != got[nid]]
     if wrong:
         return f"not a fixed point of the definition at {wrong}"
+    held_in = [n for n in unsettled if got[n] != "OUT"]
+    if held_in:
+        return f"marked unsettled but not OUT: {held_in}"
     if unsettled and len(unsettled) <= UNSETTLED_CHECK_LIMIT:
         trial = dict(got)
         for labels in itertools.product(("IN", "OUT"), repeat=len(unsettled)):
@@ -531,7 +534,9 @@ def wide_generate(rng, n_ops, cyclic=False, forward=False):
         n_out = rng.randint(0, k - 1) if rng.random() < 0.45 else 0
         if rng.random() < 0.1:
             n_out = k
-        return list(r[n_out:]), list(r[:n_out])
+        # CP justifications are evaluated as SL ones; the type is drawn to
+        # check that nothing else in the path treats them differently.
+        return list(r[n_out:]), list(r[:n_out]), "CP" if rng.random() < 0.2 else "SL"
 
     for _ in range(n_ops):
         counter += 1
@@ -546,8 +551,8 @@ def wide_generate(rng, n_ops, cyclic=False, forward=False):
             nid = rng.choice(ids)
             pool = ids if cyclic else ids[:ids.index(nid)]
             if pool:
-                ants, outs = refs(pool)
-                ops.append(("justify", nid, ants, outs))
+                ants, outs, jtype = refs(pool)
+                ops.append(("justify", nid, ants, outs, jtype))
         elif roll < 0.47:
             ops.append(("unjustify", rng.choice(ids), rng.randrange(8)))
         elif roll < 0.57:
@@ -581,7 +586,7 @@ def wide_apply(state, model, op):
     """Apply op; returns (applied, changed list or None)."""
     net = state["net"]
     kind = op[0]
-    sl = lambda a, o: Justification(type="SL", antecedents=list(a), outlist=list(o))  # noqa: E731
+    sl = lambda a, o, t="SL": Justification(type=t, antecedents=list(a), outlist=list(o))  # noqa: E731
     if kind == "premise":
         if model.has(op[1]):
             return False, None
@@ -593,19 +598,19 @@ def wide_apply(state, model, op):
         nid, js = op[1], op[2]
         if model.has(nid):
             return False, None
-        net.add_node(nid, "t", justifications=[sl(a, o) for a, o in js])
+        net.add_node(nid, "t", justifications=[sl(a, o, t) for a, o, t in js])
         model.order.append(nid)
-        model.justs[nid] = [(list(a), list(o)) for a, o in js]
+        model.justs[nid] = [(list(a), list(o)) for a, o, _ in js]
         return True, None
     if kind == "justify":
-        nid, ants, outs = op[1:]
+        nid, ants, outs, jtype = op[1:]
         if not model.has(nid):
             return False, None
         if nid in outs:
             with pytest.raises(ValueError):
-                net.add_justification(nid, sl(ants, outs))
+                net.add_justification(nid, sl(ants, outs, jtype))
             return False, None
-        r = net.add_justification(nid, sl(ants, outs))
+        r = net.add_justification(nid, sl(ants, outs, jtype))
         model.justs[nid].append((list(ants), list(outs)))
         model.retracted.discard(nid)
         return True, r["changed"]
