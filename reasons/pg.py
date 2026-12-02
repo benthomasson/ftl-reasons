@@ -9,6 +9,7 @@ Requires psycopg v3: pip install 'psycopg[binary]>=3.1'
 import json
 import re
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from itertools import combinations
 
@@ -373,6 +374,17 @@ class PgApi:
         between would leave values the definition refutes."""
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (self.domain_id,))
 
+    @contextmanager
+    def _locked(self):
+        """A cursor whose first statement takes the domain's lock. Every
+        method that writes a domain's rows opens each of its transactions
+        with it: a row written before the lock is a row a holder of the
+        lock may wait for while this transaction waits for the lock, which
+        PostgreSQL ends by aborting one of the two as a deadlock."""
+        with self.conn.cursor() as cur:
+            self._lock(cur)
+            yield cur
+
     def _network(self, cur, lock=True):
         """The in-memory network's propagation over this domain (see
         _StoredNetwork), under the domain's lock unless only read; call
@@ -434,7 +446,8 @@ class PgApi:
         """Insert a node with pre-parsed justification dicts.
 
         Does NOT commit, validate refs, or inherit access tags.
-        Caller is responsible for transaction management.
+        Caller is responsible for transaction management, and opens the
+        transaction with _locked() so the insert is made under the lock.
         """
         pid = self.domain_id
         now_ts = datetime.now(timezone.utc)
@@ -492,8 +505,7 @@ class PgApi:
                 node_id = f"{namespace}:{node_id}"
             self.ensure_namespace(namespace)
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             cur.execute(
                 "SELECT 1 FROM rms_nodes WHERE id = %s AND domain_id = %s",
                 (node_id, pid),
@@ -561,8 +573,7 @@ class PgApi:
         if namespace and ":" not in node_id:
             node_id = f"{namespace}:{node_id}"
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             cur.execute(
                 "SELECT truth_value FROM rms_nodes WHERE id = %s AND domain_id = %s",
                 (node_id, pid),
@@ -625,8 +636,7 @@ class PgApi:
         })
 
     def retract_node(self, node_id, reason=""):
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             net = self._network(cur)
             if node_id not in net.nodes:
                 raise KeyError(f"Node '{node_id}' not found")
@@ -642,8 +652,7 @@ class PgApi:
         justifications give: IN where one of them is valid, OUT otherwise,
         and then it comes IN by itself once one becomes valid.
         """
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             net = self._network(cur)
             if node_id not in net.nodes:
                 raise KeyError(f"Node '{node_id}' not found")
@@ -659,8 +668,7 @@ class PgApi:
     def what_if_retract(self, node_id):
         pid = self.domain_id
         try:
-            with self.conn.cursor() as cur:
-                self._lock(cur)
+            with self._locked() as cur:
                 net = self._network(cur)
                 if node_id not in net.nodes:
                     raise KeyError(f"Node '{node_id}' not found")
@@ -695,8 +703,7 @@ class PgApi:
     def what_if_assert(self, node_id):
         pid = self.domain_id
         try:
-            with self.conn.cursor() as cur:
-                self._lock(cur)
+            with self._locked() as cur:
                 net = self._network(cur)
                 if node_id not in net.nodes:
                     raise KeyError(f"Node '{node_id}' not found")
@@ -776,8 +783,7 @@ class PgApi:
     # ── Dialectical operations ─────────────────────────────────
 
     def challenge(self, target_id, reason, challenge_id=None):
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             result = self._challenge_internal(cur, target_id, reason, challenge_id)
         self.conn.commit()
         return result
@@ -785,8 +791,7 @@ class PgApi:
     def defend(self, target_id, challenge_id, reason, defense_id=None):
         pid = self.domain_id
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             # Verify target and challenge exist
             cur.execute(
                 "SELECT 1 FROM rms_nodes WHERE id = %s AND domain_id = %s",
@@ -1046,7 +1051,7 @@ class PgApi:
             })
 
         if results:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for item in results:
                     cur.execute(
                         "UPDATE rms_nodes SET source_hash = %s "
@@ -1125,7 +1130,7 @@ class PgApi:
                 })
 
         if upgrades_to_commit:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for new_hash, nid in upgrades_to_commit:
                     cur.execute(
                         "UPDATE rms_nodes SET source_hash = %s "
@@ -1644,8 +1649,7 @@ class PgApi:
 
     def remove_justification(self, node_id, index):
         pid = self.domain_id
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             cur.execute(
                 "SELECT truth_value FROM rms_nodes WHERE id = %s AND domain_id = %s",
                 (node_id, pid),
@@ -1717,8 +1721,7 @@ class PgApi:
 
     def set_metadata(self, node_id, key, value):
         pid = self.domain_id
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             cur.execute(
                 "UPDATE rms_nodes SET metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb, "
@@ -1732,8 +1735,7 @@ class PgApi:
 
     def convert_to_premise(self, node_id):
         pid = self.domain_id
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             cur.execute(
                 "SELECT truth_value FROM rms_nodes WHERE id = %s AND domain_id = %s",
                 (node_id, pid),
@@ -1798,8 +1800,7 @@ class PgApi:
         components left without a consistent value are listed under
         "unsettled" (or "undecided" where the search stopped first).
         """
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             net = self._network(cur)
             changed = net.recompute_all()
             net.write()
@@ -1809,8 +1810,7 @@ class PgApi:
     def supersede(self, old_id, new_id):
         """Mark old_id as superseded by new_id using the outlist mechanism."""
         pid = self.domain_id
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             cur.execute(
                 "SELECT truth_value, metadata FROM rms_nodes "
                 "WHERE id = %s AND domain_id = %s",
@@ -1898,8 +1898,7 @@ class PgApi:
         pid = self.domain_id
         now = datetime.now().isoformat(timespec="seconds")
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             if over:
                 cur.execute(
                     "SELECT id FROM rms_nodes "
@@ -2206,8 +2205,7 @@ class PgApi:
     def add_nogood(self, node_ids):
         pid = self.domain_id
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             # Verify all nodes exist
             cur.execute(
                 "SELECT id, truth_value FROM rms_nodes WHERE domain_id = %s AND id = ANY(%s)",
@@ -2330,30 +2328,29 @@ class PgApi:
         active_id = f"{namespace}:active"
         now = datetime.now().isoformat(timespec="seconds")
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT 1 FROM rms_nodes "
                 "WHERE id = %s AND domain_id = %s",
                 (active_id, pid),
             )
-            if cur.fetchone():
-                return {"namespace": namespace,
-                        "active_node": active_id, "created": False}
+            created = not cur.fetchone()
+            if created:
+                metadata = {"agent": namespace, "role": "agent_premise"}
+                cur.execute(
+                    "INSERT INTO rms_nodes "
+                    "(id, domain_id, text, source, date, metadata, truth_value) "
+                    "VALUES (%s, %s, %s, '', %s, %s, 'IN')",
+                    (active_id, pid,
+                     f"Agent '{namespace}' beliefs are trusted",
+                     now, json.dumps(metadata)),
+                )
+                self._log(cur, "add", active_id, "IN")
 
-            metadata = {"agent": namespace, "role": "agent_premise"}
-            cur.execute(
-                "INSERT INTO rms_nodes "
-                "(id, domain_id, text, source, date, metadata, truth_value) "
-                "VALUES (%s, %s, %s, '', %s, %s, 'IN')",
-                (active_id, pid,
-                 f"Agent '{namespace}' beliefs are trusted",
-                 now, json.dumps(metadata)),
-            )
-            self._log(cur, "add", active_id, "IN")
-
+        # Also where nothing was created: the transaction holds the lock.
         self.conn.commit()
         return {"namespace": namespace,
-                "active_node": active_id, "created": True}
+                "active_node": active_id, "created": created}
 
     def list_namespaces(self):
         """List all namespaces with belief counts."""
@@ -2404,8 +2401,7 @@ class PgApi:
 
         imported_meta = data.get("meta")
         if imported_meta and isinstance(imported_meta, dict):
-            with self.conn.cursor() as cur:
-                self._lock(cur)
+            with self._locked() as cur:
                 for key in ("schema_version", "project_name", "created_at"):
                     if key in imported_meta and imported_meta[key]:
                         cur.execute(
@@ -2416,8 +2412,7 @@ class PgApi:
                         )
             self.conn.commit()
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
@@ -2491,8 +2486,7 @@ class PgApi:
 
         self.conn.commit()
 
-        with self.conn.cursor() as cur:
-            self._lock(cur)
+        with self._locked() as cur:
             for nid, ndata in data.get("nodes", {}).items():
                 # Restore exact timestamps AFTER truth-value fixup
                 ts_updates = []
@@ -2545,7 +2539,7 @@ class PgApi:
 
         beliefs_text, frontmatter = strip_frontmatter(beliefs_text)
         if frontmatter:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for key in ("schema_version", "project_name", "created_at"):
                     if key in frontmatter and frontmatter[key]:
                         cur.execute(
@@ -2585,7 +2579,7 @@ class PgApi:
         retracted = 0
         retract_after = []
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
@@ -2634,7 +2628,7 @@ class PgApi:
         self.propagate()
 
         if retract_after:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for nid in retract_after:
                     cur.execute(
                         "UPDATE rms_nodes SET truth_value = 'OUT', "
@@ -2650,7 +2644,7 @@ class PgApi:
         nogoods_imported = 0
         if nogoods_text:
             nogoods = parse_nogoods(nogoods_text)
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 cur.execute(
                     "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
                 )
@@ -2695,7 +2689,7 @@ class PgApi:
         self.ensure_namespace(agent_name)
         created_premise = True
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT 1 FROM rms_nodes WHERE id = %s AND domain_id = %s",
                 (inactive_id, pid),
@@ -2720,7 +2714,7 @@ class PgApi:
         skipped = 0
         retract_after = []
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
@@ -2782,7 +2776,7 @@ class PgApi:
 
         retracted = 0
         if retract_after:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for nid in retract_after:
                     cur.execute(
                         "UPDATE rms_nodes SET truth_value = 'OUT', "
@@ -2825,7 +2819,7 @@ class PgApi:
         self.ensure_namespace(agent_name)
         created_premise = True
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT 1 FROM rms_nodes WHERE id = %s AND domain_id = %s",
                 (inactive_id, pid),
@@ -2848,7 +2842,7 @@ class PgApi:
         remote_ids = {f"{prefix}{c['id']}" for c in claims}
         infra_ids = {active_id, inactive_id}
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s AND id LIKE %s",
                 (pid, f"{prefix}%"),
@@ -2863,7 +2857,7 @@ class PgApi:
         retract_after = []
         assert_after = []
 
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
@@ -3043,7 +3037,7 @@ class PgApi:
         beliefs_removed = 0
         removed_ids = local_agent_ids - remote_ids
         if removed_ids:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for node_id in sorted(removed_ids):
                     cur.execute(
                         "SELECT truth_value, metadata FROM rms_nodes "
@@ -3075,7 +3069,7 @@ class PgApi:
             self.conn.commit()
 
         if assert_after:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for node_id in assert_after:
                     cur.execute(
                         "UPDATE rms_nodes SET metadata = metadata - '_retracted' "
@@ -3088,7 +3082,7 @@ class PgApi:
 
         beliefs_retracted = 0
         if retract_after:
-            with self.conn.cursor() as cur:
+            with self._locked() as cur:
                 for node_id in retract_after:
                     cur.execute(
                         "SELECT truth_value FROM rms_nodes "
@@ -3135,7 +3129,7 @@ class PgApi:
         """Import prefixed nogoods for an agent."""
         pid = self.domain_id
         count = 0
-        with self.conn.cursor() as cur:
+        with self._locked() as cur:
             cur.execute(
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
