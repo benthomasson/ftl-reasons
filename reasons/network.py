@@ -477,7 +477,7 @@ class Network:
             target_node.metadata["superseded_by"] = new_id
 
             old_value = target_node.truth_value
-            new_value = self._compute_truth(target_node)
+            new_value = self._evaluate(target_node)
             if old_value != new_value:
                 target_node.truth_value = new_value
                 changed.append(target_id)
@@ -494,7 +494,11 @@ class Network:
         return {"old_id": old_id, "new_id": new_id, "changed": changed}
 
     def add_justification(self, node_id: str, justification: "Justification") -> dict:
-        """Add a justification to an existing node and propagate."""
+        """Add a justification to an existing node and propagate.
+
+        A new reason to believe a retracted node ends its retraction: the
+        node takes the value its justifications give.
+        """
         if node_id not in self.nodes:
             raise KeyError(f"Node '{node_id}' not found")
 
@@ -520,7 +524,9 @@ class Network:
         self._inherit_access_tags(node)
         self._propagate_access_tags(node_id)
 
-        new_value = self._compute_truth(node)
+        if node.metadata.pop("_retracted", None):
+            node.retracted_at = ""
+        new_value = self._evaluate(node)
         changed = []
 
         if old_value != new_value:
@@ -662,7 +668,8 @@ class Network:
 
         Use after import when a 'Depends on:' relationship was contextual
         (derived in the context of investigating X) rather than logical
-        (true only if X is true). The node becomes IN by default.
+        (true only if X is true). The node becomes IN by default, and a
+        retracted node is no longer retracted.
 
         Returns: {"node_id": str, "old_justifications": int, "truth_value": str, "changed": list[str]}
         """
@@ -683,16 +690,19 @@ class Network:
 
         node.justifications = []
         node.supporting_justification = None
+        if node.metadata.pop("_retracted", None):
+            node.retracted_at = ""
 
         # A premise is IN by default
         changed = []
-        if node.truth_value != "IN":
-            node.truth_value = "IN"
+        new_value = self._evaluate(node)
+        if node.truth_value != new_value:
+            node.truth_value = new_value
             changed.append(node_id)
-            self._log("convert-to-premise", node_id, "IN")
+            self._log("convert-to-premise", node_id, new_value)
             changed.extend(self._propagate(node_id))
         else:
-            self._log("convert-to-premise", node_id, "IN (unchanged)")
+            self._log("convert-to-premise", node_id, f"{new_value} (unchanged)")
 
         return {
             "node_id": node_id,
@@ -702,7 +712,10 @@ class Network:
         }
 
     def remove_justification(self, node_id: str, index: int) -> dict:
-        """Remove a single justification by index and propagate."""
+        """Remove a single justification by index and propagate.
+
+        A retracted node stays retracted and OUT.
+        """
         if node_id not in self.nodes:
             raise KeyError(f"Node '{node_id}' not found")
 
@@ -740,7 +753,7 @@ class Network:
             if out_id not in remaining_refs and out_id in self.nodes:
                 self.nodes[out_id].dependents.discard(node_id)
 
-        new_value = self._compute_truth(node)
+        new_value = self._evaluate(node)
         changed = []
 
         if old_value != new_value:
@@ -904,6 +917,7 @@ class Network:
     def recompute_all(self) -> list[str]:
         """Recompute truth values for all derived nodes from the justification graph.
 
+        A retracted node (premise or derived) is OUT until it is asserted.
         Iterates to a fixpoint so cascading changes propagate regardless of
         node insertion order.  Returns list of node IDs whose truth values changed.
         """
@@ -912,9 +926,10 @@ class Network:
         for _ in range(max_iterations):
             changed_this_pass = []
             for nid, node in self.nodes.items():
-                if node.justifications and not node.metadata.get("_retracted"):
+                retracted = node.metadata.get("_retracted")
+                if node.justifications or retracted:
                     old = node.truth_value
-                    new = self._compute_truth(node)
+                    new = "OUT" if retracted else self._compute_truth(node)
                     if old != new:
                         node.truth_value = new
                         changed_this_pass.append(nid)
@@ -1024,6 +1039,19 @@ class Network:
         # through a cycle.
         return [nid for nid, value in first_value.items()
                 if nid != changed_id and self.nodes[nid].truth_value != value]
+
+    def _evaluate(self, node: Node) -> str:
+        """The value the definition gives a node after an edit of it.
+
+        A node a user has retracted is OUT, whatever its justifications
+        say, until it is asserted; a premise is otherwise IN; a derived
+        node is IN where some justification is valid.
+        """
+        if node.metadata.get("_retracted"):
+            return "OUT"
+        if not node.justifications:
+            return "IN"
+        return self._compute_truth(node)
 
     def _compute_truth(self, node: Node) -> str:
         """Compute truth value from justifications.
