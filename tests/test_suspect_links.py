@@ -1,0 +1,479 @@
+"""Tests for suspect links: justifications whose premises were rewritten.
+
+A justification remembers a fingerprint of the text of each antecedent and
+outlist node at the time the link was written. When a linked node's text
+changes while the justification stands, the link is suspect until it is
+reviewed. No truth value changes because of this.
+"""
+
+import json
+import random
+import sqlite3
+import subprocess
+import sys
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from reasons import Justification, api
+from reasons.cli import main
+from reasons.merkle import compute_text_hash
+from reasons.network import Network
+from reasons.storage import Storage
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = str(tmp_path / "reasons.db")
+    api.init_db(db_path=path)
+    return path
+
+
+def rewrite_text(db_path, node_id, text):
+    """Amend a node's text in place, as sync-agent or a merge does."""
+    store = Storage(db_path)
+    net = store.load()
+    net.nodes[node_id].text = text
+    store.save(net)
+    store.close()
+    api.clear_network_cache(db_path)
+
+
+def truth_values(db_path):
+    api.clear_network_cache(db_path)
+    store = Storage(db_path)
+    net = store.load()
+    store.close()
+    return {nid: n.truth_value for nid, n in net.nodes.items()}
+
+
+def suspects(db_path):
+    return [
+        (s["node_id"], s["index"], s["link_id"])
+        for s in api.check_links(db_path=db_path)["suspect"]
+    ]
+
+
+def run_cli(*args, db_path):
+    argv = ["reasons", "--db", db_path, *args]
+    stdout, stderr = StringIO(), StringIO()
+    with patch.object(sys, "argv", argv), \
+         patch.object(sys, "stdout", stdout), \
+         patch.object(sys, "stderr", stderr):
+        try:
+            main()
+        except SystemExit as e:
+            return stdout.getvalue(), stderr.getvalue(), e.code
+    return stdout.getvalue(), stderr.getvalue(), 0
+
+
+def small_network(db_path):
+    api.add_node("p1", "Water boils at 100 C at sea level", db_path=db_path)
+    api.add_node("p2", "The kettle is at sea level", db_path=db_path)
+    api.add_node("d1", "The kettle boils at 100 C", sl="p1,p2", db_path=db_path)
+    api.add_node("d2", "The kettle is not on a mountain", sl="p2", db_path=db_path)
+
+
+class TestStamping:
+
+    def test_add_stamps_antecedents(self, db):
+        small_network(db)
+        node = api.show_node("d1", db_path=db)
+        assert node["justifications"][0]["link_hashes"] == {
+            "p1": compute_text_hash("Water boils at 100 C at sea level"),
+            "p2": compute_text_hash("The kettle is at sea level"),
+        }
+
+    def test_add_justification_stamps(self, db):
+        small_network(db)
+        api.add_justification("d2", sl="p1", db_path=db)
+        node = api.show_node("d2", db_path=db)
+        assert node["justifications"][1]["link_hashes"] == {
+            "p1": compute_text_hash("Water boils at 100 C at sea level"),
+        }
+
+    def test_outlist_is_stamped(self, db):
+        api.add_node("q", "An exception applies", db_path=db)
+        api.add_node("d", "The default holds", unless="q", db_path=db)
+        node = api.show_node("d", db_path=db)
+        assert node["justifications"][0]["link_hashes"] == {
+            "q": compute_text_hash("An exception applies"),
+        }
+
+
+class TestSuspect:
+
+    def test_rewritten_premise_flags_dependent_and_keeps_truth(self, db):
+        small_network(db)
+        before = truth_values(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+
+        result = api.check_links(db_path=db)
+        assert [(s["node_id"], s["index"], s["link_id"], s["role"])
+                for s in result["suspect"]] == [("d1", 0, "p1", "antecedent")]
+        item = result["suspect"][0]
+        assert item["old_hash"] == compute_text_hash("Water boils at 100 C at sea level")
+        assert item["new_hash"] == compute_text_hash("Water boils at 100 C at standard pressure")
+        assert result["suspect_count"] == 1
+        assert truth_values(db) == before
+
+    def test_untouched_premise_not_flagged(self, db):
+        small_network(db)
+        assert suspects(db) == []
+        rewrite_text(db, "p2", "The kettle is at sea level")  # same text
+        assert suspects(db) == []
+        assert api.check_links(db_path=db)["unstamped"] == 0
+
+    def test_rewritten_outlist_node_flags(self, db):
+        api.add_node("q", "An exception applies", db_path=db)
+        api.add_node("d", "The default holds", unless="q", db_path=db)
+        api.retract_node("q", db_path=db)
+        before = truth_values(db)
+        rewrite_text(db, "q", "A different exception applies")
+        result = api.check_links(db_path=db)
+        assert [(s["node_id"], s["link_id"], s["role"]) for s in result["suspect"]] == [
+            ("d", "q", "outlist"),
+        ]
+        assert truth_values(db) == before
+
+    def test_review_clears(self, db):
+        small_network(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        before = truth_values(db)
+        result = api.review_link("d1", db_path=db)
+        assert result["restamped"] == ["p1"]
+        assert suspects(db) == []
+        assert truth_values(db) == before
+
+    def test_second_rewrite_flags_again(self, db):
+        small_network(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        api.review_link("d1", db_path=db)
+        rewrite_text(db, "p1", "Water boils at 99.97 C at standard pressure")
+        assert suspects(db) == [("d1", 0, "p1")]
+
+    def test_review_one_index(self, db):
+        small_network(db)
+        api.add_justification("d1", sl="p1", label="second", db_path=db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        assert suspects(db) == [("d1", 0, "p1"), ("d1", 1, "p1")]
+        api.review_link("d1", index=1, db_path=db)
+        assert suspects(db) == [("d1", 0, "p1")]
+
+    def test_review_bad_index(self, db):
+        small_network(db)
+        with pytest.raises(IndexError):
+            api.review_link("d1", index=3, db_path=db)
+
+    def test_supersede_does_not_flag(self, db):
+        small_network(db)
+        api.supersede_with_text("p1", "Water boils at 100 C at 1 atm", db_path=db)
+        assert suspects(db) == []
+
+    def test_mark_duplicate_does_not_flag(self, db):
+        small_network(db)
+        api.add_node("p3", "Same as p2", db_path=db)
+        api.mark_duplicate("p2", "p3", db_path=db)
+        assert suspects(db) == []
+
+    def test_sync_agent_rewrite_flags(self, tmp_path, db):
+        beliefs = (
+            "## Beliefs\n\n"
+            "### alpha-fact [IN] OBSERVATION\n"
+            "Alpha is the first letter\n\n"
+            "### beta-depends-alpha [IN] DERIVED\n"
+            "Beta follows alpha\n"
+            "- Depends on: alpha-fact\n"
+        )
+        p = tmp_path / "beliefs.md"
+        p.write_text(beliefs)
+        api.import_agent("remote", str(p), db_path=db)
+        assert suspects(db) == []
+        before = truth_values(db)
+
+        p.write_text(beliefs.replace("Alpha is the first letter",
+                                     "Alpha is the first letter of the alphabet"))
+        api.sync_agent("remote", str(p), db_path=db)
+
+        assert suspects(db) == [("remote:beta-depends-alpha", 0, "remote:alpha-fact")]
+        assert truth_values(db) == before
+
+    def test_dedup_rewrite_carries_fingerprint(self):
+        net = Network()
+        net.add_node("dup", "The sky is blue")
+        net.add_node("canon", "The sky appears blue in daylight")
+        net.add_node("d", "Blue light scatters", justifications=[
+            Justification(type="SL", antecedents=["dup"]),
+        ])
+        api._rewrite_dependents(net, "dup", "canon")
+        found = net.suspect_links()
+        assert [(s["node_id"], s["link_id"]) for s in found] == [("d", "canon")]
+        assert found[0]["old_hash"] == compute_text_hash("The sky is blue")
+
+
+class TestRoundTrip:
+
+    def test_export_import_keeps_fingerprints(self, db, tmp_path):
+        small_network(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        exported = api.export_network(db_path=db)
+        assert exported["nodes"]["d1"]["justifications"][0]["link_hashes"]["p1"] == \
+            compute_text_hash("Water boils at 100 C at sea level")
+
+        f = tmp_path / "network.json"
+        f.write_text(json.dumps(exported))
+        db2 = str(tmp_path / "copy.db")
+        api.init_db(db_path=db2)
+        api.import_json(str(f), db_path=db2)
+
+        again = api.export_network(db_path=db2)
+        for nid, ndata in exported["nodes"].items():
+            assert [j["link_hashes"] for j in again["nodes"][nid]["justifications"]] == \
+                [j["link_hashes"] for j in ndata["justifications"]]
+        assert suspects(db2) == [("d1", 0, "p1")]
+
+    def test_old_export_imports_without_flag(self, db, tmp_path):
+        small_network(db)
+        exported = api.export_network(db_path=db)
+        for ndata in exported["nodes"].values():
+            for j in ndata["justifications"]:
+                j.pop("link_hashes", None)
+        f = tmp_path / "old.json"
+        f.write_text(json.dumps(exported))
+        db2 = str(tmp_path / "copy.db")
+        api.init_db(db_path=db2)
+        api.import_json(str(f), db_path=db2)
+
+        result = api.check_links(db_path=db2)
+        assert result["suspect"] == []
+        assert result["unstamped"] == 0
+        rewrite_text(db2, "p2", "The kettle is on the coast")
+        assert suspects(db2) == [("d1", 0, "p2"), ("d2", 0, "p2")]
+
+    def test_import_stamps_forward_reference(self, tmp_path):
+        data = {"nodes": {
+            "a": {"text": "A rests on b", "truth_value": "IN",
+                  "justifications": [{"type": "SL", "antecedents": ["b"], "outlist": []}]},
+            "b": {"text": "B rests on a", "truth_value": "IN",
+                  "justifications": [{"type": "SL", "antecedents": ["a"], "outlist": []}]},
+        }}
+        f = tmp_path / "cycle.json"
+        f.write_text(json.dumps(data))
+        db2 = str(tmp_path / "cycle.db")
+        api.init_db(db_path=db2)
+        api.import_json(str(f), db_path=db2)
+        assert api.check_links(db_path=db2)["unstamped"] == 0
+
+    def test_merge_ignores_fingerprints_in_conflict_detection(self, db, tmp_path):
+        small_network(db)
+        exported = api.export_network(db_path=db)
+        for ndata in exported["nodes"].values():
+            for j in ndata["justifications"]:
+                j.pop("link_hashes", None)
+        f = tmp_path / "theirs.json"
+        f.write_text(json.dumps(exported))
+        result = api.merge_networks(str(f), strategy="ours", dry_run=True, db_path=db)
+        assert result["conflicts"] == 0
+
+
+class TestOldStore:
+
+    def _make_old_store(self, db):
+        small_network(db)
+        api.clear_network_cache(db)
+        conn = sqlite3.connect(db)
+        conn.execute("ALTER TABLE justifications DROP COLUMN link_hashes_json")
+        conn.commit()
+        conn.close()
+
+    def test_old_store_reads_without_flag_and_is_stamped(self, db):
+        self._make_old_store(db)
+        result = api.check_links(db_path=db)
+        assert result["suspect"] == []
+        assert result["unstamped"] == 3
+
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        assert suspects(db) == []  # no fingerprint, nothing to compare
+
+        stamped = api.stamp_links(db_path=db)
+        assert stamped["stamped"] == 3
+        assert api.check_links(db_path=db)["unstamped"] == 0
+
+        rewrite_text(db, "p1", "Water boils at 99.97 C at standard pressure")
+        assert suspects(db) == [("d1", 0, "p1")]
+
+    def test_import_does_not_stamp_existing_nodes(self, db, tmp_path):
+        self._make_old_store(db)
+        f = tmp_path / "other.json"
+        f.write_text(json.dumps({"nodes": {
+            "d1": {"text": "other", "truth_value": "IN", "justifications": []},
+            "x": {"text": "new node", "truth_value": "IN",
+                  "justifications": [{"type": "SL", "antecedents": ["p1"], "outlist": []}]},
+        }}))
+        api.import_json(str(f), db_path=db)
+        assert api.check_links(db_path=db)["unstamped"] == 3
+
+    def test_stamp_never_clears_a_suspect(self, db):
+        small_network(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        assert api.stamp_links(db_path=db)["stamped"] == 0
+        assert suspects(db) == [("d1", 0, "p1")]
+
+
+class TestCli:
+
+    def test_check_links_exit_status(self, db):
+        small_network(db)
+        out, err, code = run_cli("check-links", db_path=db)
+        assert code == 0
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        out, err, code = run_cli("check-links", db_path=db)
+        assert code == 1
+        assert "SUSPECT" in out and "d1" in out and "p1" in out
+
+    def test_review_link_command(self, db):
+        small_network(db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        out, err, code = run_cli("review-link", "d1", db_path=db)
+        assert code == 0
+        assert "p1" in out
+        out, err, code = run_cli("check-links", db_path=db)
+        assert code == 0
+
+    def test_review_link_index(self, db):
+        small_network(db)
+        api.add_justification("d1", sl="p1", db_path=db)
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        out, err, code = run_cli("review-link", "d1", "--index", "0", db_path=db)
+        assert code == 0
+        assert suspects(db) == [("d1", 1, "p1")]
+
+    def test_stamp_links_command(self, db):
+        small_network(db)
+        out, err, code = run_cli("stamp-links", db_path=db)
+        assert code == 0
+        assert "0" in out
+
+    def test_show_and_explain_print_suspect(self, db):
+        small_network(db)
+        out, _, _ = run_cli("show", "d1", db_path=db)
+        assert "suspect" not in out.lower()
+        rewrite_text(db, "p1", "Water boils at 100 C at standard pressure")
+        out, _, _ = run_cli("show", "d1", db_path=db)
+        assert "suspect: p1" in out
+        out, _, _ = run_cli("explain", "d1", db_path=db)
+        assert "suspect: p1" in out
+
+
+DETERMINISM_SCRIPT = r"""
+import json, sys
+from reasons import api
+from reasons.storage import Storage
+db = sys.argv[1]
+api.init_db(db_path=db)
+names = [f"p{i}" for i in range(12)]
+for n in names:
+    api.add_node(n, f"premise {n}", db_path=db)
+for i in range(12):
+    ants = ",".join(names[j] for j in range(12) if (i * 7 + j * 3) % 5 == 0)
+    api.add_node(f"d{i}", f"derived {i}", sl=ants or names[i], db_path=db)
+store = Storage(db)
+net = store.load()
+for n in names[::2]:
+    net.nodes[n].text = net.nodes[n].text + " amended"
+store.save(net)
+store.close()
+api.clear_network_cache(db)
+print(json.dumps(api.check_links(db_path=db)["suspect"]))
+"""
+
+
+def test_listing_order_independent_of_hash_seed(tmp_path):
+    outputs = []
+    for seed in ("0", "1"):
+        db_path = str(tmp_path / f"seed{seed}.db")
+        proc = subprocess.run(
+            [sys.executable, "-c", DETERMINISM_SCRIPT, db_path],
+            capture_output=True, text=True, check=True,
+            env={"PYTHONHASHSEED": seed, "PATH": "",
+                 "PYTHONPATH": str(Path(api.__file__).resolve().parent.parent)},
+        )
+        outputs.append(json.loads(proc.stdout))
+    assert outputs[0] == outputs[1]
+    assert len(outputs[0]) > 1
+    keys = [(s["node_id"], s["index"]) for s in outputs[0]]
+    assert keys == sorted(keys)
+
+
+def _oracle_suspects(written, texts):
+    """Independent model: a link is suspect iff the text it was written
+    against differs from the node's current text."""
+    out = []
+    for nid in sorted(written):
+        for idx, links in enumerate(written[nid]):
+            for link_id, text_then in links:
+                if texts[link_id] != text_then:
+                    out.append((nid, idx, link_id))
+    return out
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_property_against_oracle(seed, tmp_path):
+    rng = random.Random(seed)
+    net = Network()
+    texts: dict[str, str] = {}
+    written: dict[str, list[list[tuple[str, str]]]] = {}
+    pool = ["alpha", "beta", "gamma", "delta"]
+
+    def new_links(candidates):
+        k = rng.randint(1, min(3, len(candidates)))
+        chosen = rng.sample(candidates, k)
+        split = rng.randint(0, len(chosen))
+        return chosen[:split], chosen[split:]
+
+    for step in range(30):
+        ids = sorted(texts)
+        op = rng.choice(["premise", "derived", "justify", "rewrite", "review"]
+                        if ids else ["premise"])
+        if op == "premise":
+            nid = f"n{step}"
+            texts[nid] = rng.choice(pool)
+            net.add_node(nid, texts[nid])
+        elif op == "derived":
+            nid = f"n{step}"
+            ants, outs = new_links(ids)
+            texts[nid] = rng.choice(pool)
+            net.add_node(nid, texts[nid], justifications=[
+                Justification(type="SL", antecedents=ants, outlist=outs)])
+            written[nid] = [[(x, texts[x]) for x in ants + outs]]
+        elif op == "justify":
+            nid = rng.choice(ids)
+            others = [x for x in ids if x != nid]
+            if not others:
+                continue
+            ants, outs = new_links(others)
+            net.add_justification(nid, Justification(
+                type="SL", antecedents=ants, outlist=outs))
+            written.setdefault(nid, []).append([(x, texts[x]) for x in ants + outs])
+        elif op == "rewrite":
+            nid = rng.choice(ids)
+            texts[nid] = rng.choice(pool)
+            net.nodes[nid].text = texts[nid]
+        elif op == "review" and written:
+            nid = rng.choice(sorted(written))
+            net.review_links(nid)
+            written[nid] = [[(x, texts[x]) for x, _ in links] for links in written[nid]]
+
+    truth_before = {nid: n.truth_value for nid, n in net.nodes.items()}
+    got = [(s["node_id"], s["index"], s["link_id"]) for s in net.suspect_links()]
+    assert got == _oracle_suspects(written, texts)
+    assert {nid: n.truth_value for nid, n in net.nodes.items()} == truth_before
+
+    db_path = str(tmp_path / "prop.db")
+    store = Storage(db_path)
+    store.save(net)
+    loaded = store.load()
+    store.close()
+    assert [(s["node_id"], s["index"], s["link_id"]) for s in loaded.suspect_links()] == got
