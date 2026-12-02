@@ -958,16 +958,31 @@ class Network:
     def recompute_all(self) -> list[str]:
         """Recompute truth values for all nodes from the justification graph.
 
-        Labels the whole network as _relabel does a region: strongly
-        connected components in dependency order, each from the definition
-        (see _label_component). A retracted node (premise or derived) is OUT
+        Labels the nodes out of place, and what rests on them, as _relabel
+        does a region: strongly connected components in dependency order,
+        each from the definition (see _label_component). A retracted node (premise or derived) is OUT
         until it is asserted. Returns list of node IDs whose truth values
         changed; components left without a consistent value are listed in
         self.unsettled.
         """
-        self.unsettled = []
+        self.unsettled, self.undecided = [], []
+        # One sweep finds the nodes out of place: a retracted node that is
+        # IN, a derived node its justifications disagree with, a node marked
+        # unsettled. Only they and what rests on them are labelled again;
+        # every other node agrees with its inputs, none of which change.
+        seeds = []
+        for nid, node in self.nodes.items():
+            metadata = node.metadata
+            if metadata.get("_retracted"):
+                if node.truth_value != "OUT":
+                    seeds.append(nid)
+            elif metadata.get("_unsettled") or (
+                    node.justifications and self._compute_truth(node) != node.truth_value):
+                seeds.append(nid)
+        if not seeds:
+            return []
         initial: dict[str, str] = {}
-        self._relabel(list(self.nodes), initial)
+        self._relabel(seeds, initial)
         changed = self._changed_since(initial)
         for nid in changed:
             self._log("recompute", nid, self.nodes[nid].truth_value)
