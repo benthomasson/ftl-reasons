@@ -317,7 +317,8 @@ class TestBuildWiki:
         groups = {"My Topic": ["node-a"], "My-Topic!": ["node-b"]}
         result = build_wiki(details, groups, output_dir)
         assert result["pages"] == 2
-        files = [f for f in os.listdir(output_dir) if f != "index.md"]
+        files = [f for f in os.listdir(output_dir)
+                 if f.endswith(".md") and f != "index.md"]
         assert len(files) == 2
 
 
@@ -523,3 +524,97 @@ class TestBuildWikiLlm:
         for name in ["alpha.md", "beta.md"]:
             page = open(os.path.join(output_dir, name)).read()
             assert "Parallel content" in page
+
+
+def _details(*ids):
+    return {nid: {"text": nid, "truth_value": "IN", "justifications": [],
+                  "dependents": []} for nid in ids}
+
+
+class TestStalePages:
+    """A build removes the pages an earlier build wrote and it no longer writes."""
+
+    def test_second_build_leaves_no_orphan_page(self, tmp_path):
+        out = str(tmp_path / "wiki")
+        build_wiki(_details("node-a", "node-b"),
+                   {"alpha": ["node-a"], "beta": ["node-b"]}, out)
+        result = build_wiki(_details("node-a"), {"alpha": ["node-a"]}, out)
+        assert not os.path.exists(os.path.join(out, "beta.md"))
+        assert os.path.isfile(os.path.join(out, "alpha.md"))
+        assert os.path.isfile(os.path.join(out, "index.md"))
+        assert result["removed"] == ["beta.md"]
+
+    def test_user_files_survive(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(_details("node-a", "node-b"),
+                   {"alpha": ["node-a"], "beta": ["node-b"]}, str(out))
+        (out / "notes.md").write_text("my notes")
+        (out / "image.png").write_bytes(b"\x89PNG")
+        build_wiki(_details("node-a"), {"alpha": ["node-a"]}, str(out))
+        assert (out / "notes.md").read_text() == "my notes"
+        assert (out / "image.png").exists()
+
+    def test_page_edited_after_the_build_is_kept(self, tmp_path):
+        out = tmp_path / "wiki"
+        build_wiki(_details("node-a", "node-b"),
+                   {"alpha": ["node-a"], "beta": ["node-b"]}, str(out))
+        (out / "beta.md").write_text("edited by hand")
+        result = build_wiki(_details("node-a"), {"alpha": ["node-a"]}, str(out))
+        assert (out / "beta.md").read_text() == "edited by hand"
+        assert result["removed"] == []
+        assert result["kept"] == ["beta.md"]
+
+    def test_manifest_paths_outside_dir_are_ignored(self, tmp_path):
+        import hashlib
+        import json
+        out = tmp_path / "wiki"
+        out.mkdir()
+        (tmp_path / "outside.md").write_text("outside")
+        (out / "sub").mkdir()
+        (out / "sub" / "deep.md").write_text("deep")
+        digest = hashlib.sha256(b"outside").hexdigest()
+        deep = hashlib.sha256(b"deep").hexdigest()
+        manifest = {"files": {
+            "../outside.md": digest,
+            str(tmp_path / "outside.md"): digest,
+            "sub/deep.md": deep,
+        }}
+        (out / ".build-wiki-manifest").write_text(json.dumps(manifest))
+        result = build_wiki(_details("node-a"), {"alpha": ["node-a"]}, str(out))
+        assert (tmp_path / "outside.md").read_text() == "outside"
+        assert (out / "sub" / "deep.md").read_text() == "deep"
+        assert result["removed"] == []
+
+    def test_malformed_manifest_removes_nothing(self, tmp_path):
+        out = tmp_path / "wiki"
+        out.mkdir()
+        (out / "old.md").write_text("old")
+        (out / ".build-wiki-manifest").write_text("not json")
+        build_wiki(_details("node-a"), {"alpha": ["node-a"]}, str(out))
+        assert (out / "old.md").exists()
+
+    def test_manifest_lists_the_files_written(self, tmp_path):
+        import json
+        out = tmp_path / "wiki"
+        build_wiki(_details("node-a"), {"alpha": ["node-a"]}, str(out))
+        manifest = json.loads((out / ".build-wiki-manifest").read_text())
+        assert sorted(manifest["files"]) == ["alpha.md", "index.md"]
+
+    def test_empty_network_removes_earlier_pages(self, db, tmp_path):
+        out = tmp_path / "wiki"
+        api.build_wiki(output_dir=str(out), db_path=db)
+        assert len(list(out.glob("*.md"))) > 1
+        empty = str(tmp_path / "empty.db")
+        result = api.build_wiki(output_dir=str(out), db_path=empty)
+        assert sorted(p.name for p in out.glob("*.md")) == ["index.md"]
+        assert result["removed"]
+
+    def test_cli_reports_removed_pages_and_help_says_so(self, db, tmp_path):
+        out = str(tmp_path / "wiki")
+        run_cli("build-wiki", "-o", out, db_path=db)
+        empty = str(tmp_path / "empty.db")
+        stdout, stderr, code = run_cli("build-wiki", "-o", out, db_path=empty)
+        assert code == 0
+        assert "Removed" in stdout
+        stdout, _, _ = run_cli("build-wiki", "--help")
+        assert "manifest" in stdout
