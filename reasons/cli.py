@@ -1339,6 +1339,90 @@ def cmd_search(args):
     print(result)
 
 
+def cmd_embed(args):
+    _require_sqlite(args, "embed")
+    from .embeddings import EmbeddingError
+    if args.check:
+        try:
+            check = api.embed_check(
+                url=args.url,
+                model=args.model,
+                timeout=args.timeout,
+                threshold=args.fidelity_threshold,
+                status=args.status,
+                visible_to=_parse_visible_to(args),
+                db_path=args.db,
+            )
+        except (EmbeddingError, ValueError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Fidelity check (model: {check['model']}, {len(check['texts'])} {check['source']} texts): "
+              "cosine of each text embedded alone against the same text in one request")
+        for text, cos in zip(check["texts"], check["cosines"]):
+            short = text if len(text) <= 60 else text[:57] + "..."
+            print(f"  {cos:.6f}  {short}")
+        verdict = "PASS" if check["passed"] else "FAIL"
+        print(f"{verdict}: lowest {check['min']:.6f}, threshold {check['threshold']}")
+        if not check["passed"]:
+            print("The server alters the items of multi-input requests (seen with a llama.cpp "
+                  "server run with more than one slot). Use --batch-size 1, or run the server "
+                  "with a single slot (llama.cpp: --parallel 1).", file=sys.stderr)
+            sys.exit(1)
+        return
+    try:
+        result = api.embed_nodes(
+            url=args.url,
+            model=args.model,
+            batch_size=args.batch_size,
+            force=args.force,
+            timeout=args.timeout,
+            fidelity=not args.no_fidelity_check,
+            fidelity_threshold=args.fidelity_threshold,
+            status=args.status,
+            visible_to=_parse_visible_to(args),
+            db_path=args.db,
+        )
+    except (EmbeddingError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    if result.get("fidelity"):
+        print(f"Fidelity check passed (lowest cosine {result['fidelity']['min']:.6f} "
+              f"over {len(result['fidelity']['texts'])} texts)")
+    print(f"Embedded {result['embedded']} node(s), {result['current']} already current "
+          f"(model: {result['model']})")
+    if result["removed"]:
+        print(f"Removed {result['removed']} vector(s) of nodes no longer in the network")
+
+
+def cmd_similar(args):
+    _require_sqlite(args, "similar")
+    from .embeddings import EmbeddingError, format_similar
+    try:
+        result = api.similar(
+            args.query,
+            top=args.top,
+            include_out=args.show_out,
+            visible_to=_parse_visible_to(args),
+            url=args.url,
+            model=args.model,
+            query_prefix=args.query_prefix,
+            embed_missing=args.embed_missing,
+            batch_size=args.batch_size,
+            timeout=args.timeout,
+            db_path=args.db,
+        )
+    except (EmbeddingError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    unranked = result["missing"] + result["stale"]
+    if unranked:
+        print(f"Note: {result['missing']} node(s) have no vector and {result['stale']} a stale one "
+              f"for model {result['model']!r}; they are not ranked. "
+              f"Run 'reasons embed --model {result['model']}' or pass --embed-missing.",
+              file=sys.stderr)
+    print(format_similar(result, args.format))
+
+
 def cmd_lookup(args):
     include_out = getattr(args, "show_out", False)
     fmt = getattr(args, "format", "full")
@@ -3724,6 +3808,47 @@ def main():
     p.add_argument("--stream", action="append", metavar="STREAM", help="Filter by workstream tag (can repeat)")
     p.add_argument("--tag", action="append", metavar="PREFIX:VALUE", help="Filter by exact prefixed tag (can repeat)")
 
+    # embed
+    p = sub.add_parser("embed", help="Compute embedding vectors for nodes (OpenAI-compatible endpoint)")
+    p.add_argument("--url", default=None,
+                   help="Endpoint base URL; POSTs to {url}/v1/embeddings (or set REASONS_EMBED_URL)")
+    p.add_argument("--model", default=None, help="Embedding model name (or set REASONS_EMBED_MODEL)")
+    p.add_argument("--batch-size", type=int, default=1,
+                   help="Texts per request (default: 1; above 1 runs a fidelity check first, since "
+                        "some servers alter the items of multi-input requests)")
+    p.add_argument("--force", action="store_true", help="Re-embed all nodes, even those with current vectors")
+    p.add_argument("--timeout", type=float, default=60.0, help="Seconds to wait per request (default: 60)")
+    p.add_argument("--no-fidelity-check", action="store_true",
+                   help="With --batch-size above 1, skip the check that batched vectors equal single-text ones")
+    p.add_argument("--fidelity-threshold", type=float, default=0.999,
+                   help="Lowest cosine admitted by the fidelity check (default: 0.999)")
+    p.add_argument("--check", action="store_true",
+                   help="Only run the fidelity check against the endpoint, print the cosines, store nothing")
+    p.add_argument("--status", choices=["IN", "OUT", "all"], default="all",
+                   help="Which nodes to embed; their texts are sent to the endpoint (default: all)")
+    p.add_argument("--visible-to", metavar="TAG,TAG",
+                   help="Only embed nodes whose access_tags are a subset of these tags")
+
+    # similar
+    p = sub.add_parser("similar", help="List nodes nearest in meaning to a query (embedding cosine)")
+    p.add_argument("query", help="Text to search for")
+    p.add_argument("--top", type=int, default=10, help="Number of results (default: 10)")
+    p.add_argument("--format", choices=["markdown", "json", "names-only"], default="markdown",
+                   help="Output format (default: markdown)")
+    p.add_argument("--show-out", action="store_true", help="Include OUT (retracted) beliefs in results")
+    p.add_argument("--visible-to", metavar="TAG,TAG", help="Only show nodes whose access_tags are a subset of these tags")
+    p.add_argument("--url", default=None,
+                   help="Endpoint base URL; POSTs to {url}/v1/embeddings (or set REASONS_EMBED_URL)")
+    p.add_argument("--model", default=None, help="Embedding model name (or set REASONS_EMBED_MODEL)")
+    p.add_argument("--query-prefix", default=None,
+                   help="Text put before the query, for models trained with an instruction "
+                        "(or set REASONS_EMBED_QUERY_PREFIX)")
+    p.add_argument("--embed-missing", action="store_true",
+                   help="Embed nodes with missing or stale vectors before ranking")
+    p.add_argument("--batch-size", type=int, default=1,
+                   help="Texts per request with --embed-missing (default: 1; above 1 runs the fidelity check)")
+    p.add_argument("--timeout", type=float, default=60.0, help="Seconds to wait per request (default: 60)")
+
     # lookup
     p = sub.add_parser("lookup", help="Simple keyword search over beliefs (no neighbor expansion)")
     p.add_argument("query", help="Search terms (all must match, case-insensitive)")
@@ -4162,6 +4287,8 @@ def main():
         "trace-access-tags": cmd_trace_access_tags,
         "search": cmd_search,
         "lookup": cmd_lookup,
+        "embed": cmd_embed,
+        "similar": cmd_similar,
         "ask": cmd_ask,
         "search-sources": cmd_search_sources,
         "deduplicate": cmd_deduplicate,
