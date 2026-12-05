@@ -178,6 +178,8 @@ reasons list --challenged
 | `reasons propagate` | Recompute all truth values |
 | `reasons log` | Show propagation audit trail |
 | `reasons search QUERY` | Search nodes by text or ID (case-insensitive) |
+| `reasons embed` | Compute embedding vectors for nodes with none or a changed text (`--url`, `--model`, `--force`, `--check`, `--status`, `--visible-to`) |
+| `reasons similar QUERY` | List nodes nearest in meaning to a query, with scores (`--top N`, `--show-out`, `--format`) |
 | `reasons list` | List with filters (`--status`, `--premises`, `--has-dependents`, `--challenged`) |
 | `reasons import-beliefs FILE` | Import a beliefs.md registry (auto-detects nogoods.md) |
 | `reasons export` | Export network as JSON |
@@ -185,6 +187,46 @@ reasons list --challenged
 | `reasons check-stale` | Check IN nodes for source file hash changes |
 | `reasons check-quotes` | Check that quotations in belief text (`«…»`, `“…”`, `"…"`) stand in the source files; exits 1 on a missing one (`--all`, `--node ID`, `--format json`, `--strict`, `--visible-to`) |
 | `reasons compact` | Token-budgeted summary (`--budget N`, `--no-truncate`) |
+
+## Semantic search
+
+`reasons search` matches words. `reasons similar` ranks nodes by the cosine
+of embedding vectors, taken from any OpenAI-compatible endpoint
+(`POST {url}/v1/embeddings`), such as a local llama.cpp server started with
+`--embeddings`. No extra dependency is needed.
+
+```bash
+export REASONS_EMBED_URL=http://localhost:8080
+export REASONS_EMBED_MODEL=my-embedding-model
+reasons embed                      # vectors for new nodes and changed texts only
+reasons similar "how is the cache invalidated" --top 5
+# Models trained with an instruction before the query:
+reasons similar "cache invalidation" --query-prefix "query: "
+```
+
+Some local servers have returned altered vectors for the items of a
+multi-input request and for concurrent requests (seen with one llama.cpp build
+run with more than one slot, not with a later one), which makes every
+similarity wrong without an error. So `embed` sends one text per request, in sequence, by
+default; a larger `--batch-size` first checks that each text embedded alone and
+in a batch gives the same vector, and stops if not. `reasons embed --check` runs
+that check alone. Vectors are L2-normalised before they are stored, and a
+model whose vectors change dimension under the same name is an error in both
+`embed` and `similar`; embed it under another `--model` name.
+
+`embed` sends the text of every node it embeds to the endpoint, OUT and
+access-tagged nodes included by default. Where the endpoint is not on the
+machine, `--status IN` and `--visible-to TAG,TAG` limit what is sent.
+
+Vectors are stored in the database per node and model, with the hash of the
+text they were computed from; `similar` reports nodes whose vector is missing
+or stale and ranks them only after `reasons embed` (or with `--embed-missing`).
+SQLite only.
+
+A similarity score is a hint for a reader: two beliefs that read alike may
+say opposite things, and two that read differently may say the same. It is
+no ground to merge, retract or justify a belief; that takes a reader, or
+the network's own justifications and nogoods.
 
 ## Tests
 
