@@ -961,7 +961,9 @@ class TestDeduplicate:
         assert code == 0
         assert "No duplicate" in out
 
-    def test_deduplicate_finds_similar(self, db_path):
+    def test_deduplicate_finds_similar(self, db_path, tmp_path, monkeypatch):
+        # The plan goes to proposed-dedup.md in the working directory.
+        monkeypatch.chdir(tmp_path)
         run_cli("init", db_path=db_path)
         run_cli("add", "propagation-is-bfs", "Propagation uses BFS", db_path=db_path)
         run_cli("add", "propagation-uses-bfs", "Propagation is BFS-based", db_path=db_path)
@@ -1087,7 +1089,9 @@ class TestHashSources:
 
 class TestDerive:
 
-    def test_derive_dry_run(self, db_path):
+    def test_derive_dry_run(self, db_path, tmp_path, monkeypatch):
+        # The JSON report goes to reviews/ in the working directory.
+        monkeypatch.chdir(tmp_path)
         run_cli("init", db_path=db_path)
         run_cli("add", "a", "A premise", db_path=db_path)
         run_cli("add", "b", "B premise", db_path=db_path)
@@ -1096,7 +1100,9 @@ class TestDerive:
         assert "Prompt" in out
         assert "a" in out
 
-    def test_derive_dry_run_empty(self, db_path):
+    def test_derive_dry_run_empty(self, db_path, tmp_path, monkeypatch):
+        # reviews/ is created before derive finds nothing to derive from.
+        monkeypatch.chdir(tmp_path)
         run_cli("init", db_path=db_path)
         out, err, code = run_cli("derive", "--dry-run", db_path=db_path)
         assert code == 1
@@ -1686,8 +1692,9 @@ class TestProposalLifecycle:
                                    db_path=db_path)
         assert "1 proposal(s)" in props_out
 
-    def test_propose_update_store(self, db_path):
+    def test_propose_update_store(self, db_path, tmp_path):
         import json
+        report_path = str(tmp_path / "proposed-updates.md")
         mock_response = json.dumps([{
             "id": "a",
             "action": "retract",
@@ -1701,15 +1708,17 @@ class TestProposalLifecycle:
                    return_value=mock_response):
             out, err, code = run_cli("propose-update", "a",
                                       "--store", "--proposer", "test-llm",
-                                      "--no-report", db_path=db_path)
+                                      "--no-report", "--output", report_path,
+                                      db_path=db_path)
         assert code == 0
         assert "Stored 1 proposal(s)" in out
         assert "prop-a-retract-1" in out
         props_out, _, _ = run_cli("proposals", db_path=db_path)
         assert "1 proposal(s)" in props_out
 
-    def test_propose_update_no_store(self, db_path):
+    def test_propose_update_no_store(self, db_path, tmp_path):
         import json
+        report_path = str(tmp_path / "proposed-updates.md")
         mock_response = json.dumps([{
             "id": "a",
             "action": "retract",
@@ -1722,7 +1731,8 @@ class TestProposalLifecycle:
         with patch("reasons.propose_update.invoke_model",
                    return_value=mock_response):
             out, err, code = run_cli("propose-update", "a",
-                                      "--no-report", db_path=db_path)
+                                      "--no-report", "--output", report_path,
+                                      db_path=db_path)
         assert code == 0
         assert "Stored" not in out
         props_out, _, _ = run_cli("proposals", db_path=db_path)
