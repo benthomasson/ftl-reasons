@@ -24,3 +24,58 @@ jobs:
 
       - name: Run tests
         run: uv run --extra test pytest tests/ -v
+
+  test-pg:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test_reasons
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Run PostgreSQL tests
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/test_reasons
+        run: uv run --extra test-pg pytest tests/test_pg.py -v
+
+  test-cluster:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Run cluster tests
+        run: >-
+          uv run --extra test --extra cluster pytest
+          tests/test_cluster.py
+          tests/test_contradictions.py::TestDetectContradictionsSemantic
+          tests/test_derive.py::test_build_prompt_with_cluster
+          tests/test_derive.py::test_build_prompt_cluster_with_agents
+          tests/test_derive.py::test_build_prompt_with_intra_cluster
+          tests/test_derive.py::test_intra_cluster_rotation
+          tests/test_api.py::TestDeduplicateSemantic
+          -v
