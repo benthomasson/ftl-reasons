@@ -1002,7 +1002,8 @@ except ImportError:
                     reason="sentence-transformers and scikit-learn not installed")
 class TestDeduplicateSemantic:
 
-    def test_semantic_finds_similar(self, db_path):
+    def test_semantic_finds_similar(self, db_path, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         run_cli("init", db_path=db_path)
         run_cli("add", "input-validation-at-boundaries",
                 "The system validates all inputs at system boundaries", db_path=db_path)
@@ -1012,7 +1013,8 @@ class TestDeduplicateSemantic:
         assert code == 0
         assert "Cluster" in out
 
-    def test_semantic_with_threshold(self, db_path):
+    def test_semantic_with_threshold(self, db_path, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         run_cli("init", db_path=db_path)
         run_cli("add", "alpha", "Something about alpha", db_path=db_path)
         run_cli("add", "beta", "Something completely unrelated about beta", db_path=db_path)
