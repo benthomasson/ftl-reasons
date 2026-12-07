@@ -78,4 +78,5 @@ jobs:
           tests/test_derive.py::test_build_prompt_with_intra_cluster
           tests/test_derive.py::test_intra_cluster_rotation
           tests/test_api.py::TestDeduplicateSemantic
+          tests/test_cli.py::TestDeduplicateSemantic
           -v
