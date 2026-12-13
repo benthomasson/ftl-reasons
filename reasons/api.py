@@ -4435,7 +4435,12 @@ def merge_networks(
                     break
                 remaining = next_remaining
 
-            # Phase 3: apply conflict resolutions
+            # Phase 3: apply conflict resolutions. A node kept from theirs
+            # takes their justifications and their retraction (mark and time
+            # together, read as import reads them); the network is then
+            # labelled from the definition, as their values may not be the
+            # ones our other nodes give.
+            replaced = False
             for conflict, use_theirs in resolution_decisions:
                 if not use_theirs:
                     continue
@@ -4444,13 +4449,6 @@ def merge_networks(
                 existing = net.nodes[nid]
                 existing.text = ndata.get("text", existing.text)
                 jlist = ndata.get("justifications", [])
-                for j in existing.justifications:
-                    for ant_id in j.antecedents:
-                        if ant_id in net.nodes:
-                            net.nodes[ant_id].dependents.discard(nid)
-                    for out_id in j.outlist:
-                        if out_id in net.nodes:
-                            net.nodes[out_id].dependents.discard(nid)
                 existing.justifications = [
                     Justification(
                         type=j["type"],
@@ -4461,31 +4459,34 @@ def merge_networks(
                     )
                     for j in jlist
                 ]
-                for j in existing.justifications:
-                    for ant_id in j.antecedents:
-                        if ant_id in net.nodes:
-                            net.nodes[ant_id].dependents.add(nid)
-                    for out_id in j.outlist:
-                        if out_id in net.nodes:
-                            net.nodes[out_id].dependents.add(nid)
-                target_tv = ndata.get("truth_value", "IN")
-                if existing.truth_value != target_tv:
-                    if target_tv == "OUT":
-                        net.retract(nid)
-                    else:
-                        net.assert_node(nid)
                 for field in (
                     "source", "source_url", "source_hash", "text_hash",
                     "date", "updated_at", "reviewed_at", "verified_at",
-                    "retracted_at",
                 ):
                     val = ndata.get(field, "")
                     if val:
                         setattr(existing, field, val)
-                existing.metadata = ndata.get("metadata", {})
+                # The export carries no private keys; ours are kept, except
+                # the retraction mark, which follows theirs.
+                was_retracted = bool(existing.metadata.get("_retracted"))
+                private = {k: v for k, v in existing.metadata.items()
+                           if k.startswith("_") and k != "_retracted"}
+                existing.metadata = {**ndata.get("metadata", {}), **private}
+                if _exported_retraction(ndata):
+                    existing.retracted_at = ndata.get("retracted_at") or (
+                        existing.retracted_at if was_retracted else "")
+                    net._mark_retracted(existing)
+                else:
+                    net._clear_retraction(existing)
+                    if not existing.justifications:
+                        existing.truth_value = "IN"  # a premise not retracted
                 import_si = ndata.get("supporting_justification")
                 if import_si is not None:
                     existing.supporting_justification = import_si
+                replaced = True
+            if replaced:
+                net._rebuild_dependents()
+                net.recompute_all()
 
         conflict_details = [
             {
@@ -4539,15 +4540,11 @@ def _merge_add_node(net, nid, ndata):
         created_at=ndata.get("created_at", ""),
         updated_at=ndata.get("updated_at", ""),
     )
-    target_tv = ndata.get("truth_value", "IN")
-    if node.truth_value != target_tv:
-        if target_tv == "OUT":
-            net.retract(nid)
-        else:
-            net.assert_node(nid)
+    # A retraction their export records, with its time (as import reads it);
+    # any other node takes the value its justifications give.
+    _restore_retraction(net, nid, ndata)
     node.reviewed_at = ndata.get("reviewed_at", "")
     node.verified_at = ndata.get("verified_at", "")
-    node.retracted_at = ndata.get("retracted_at", "")
     node.updated_at = ndata.get("updated_at", "")
     import_si = ndata.get("supporting_justification")
     if import_si is not None:
