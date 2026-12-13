@@ -2934,16 +2934,22 @@ def backfill_hashes(db_path: str = DEFAULT_DB) -> dict:
         return _backfill(net)
 
 
-def check_links(db_path: str = DEFAULT_DB) -> dict:
+def check_links(db_path: str = DEFAULT_DB,
+                pg_conninfo=None, domain_id=None) -> dict:
     """List justification links whose antecedent or outlist text changed.
 
     A link is suspect when the linked node's text no longer matches the
     fingerprint taken when the justification was written. Truth values
     are not touched.
 
+    Link fingerprints are stored by the SQLite backend only: raises
+    NotImplementedError when pg_conninfo is given.
+
     Returns: {"suspect": list[dict], "suspect_count": int,
               "checked": int, "unstamped": int}
     """
+    if pg_conninfo:
+        raise NotImplementedError("check_links is not supported with PostgreSQL")
     with _with_network(db_path) as net:
         suspect = net.suspect_links()
         checked = sum(
@@ -2961,13 +2967,17 @@ def check_links(db_path: str = DEFAULT_DB) -> dict:
 
 
 def review_link(node_id: str, index: int | None = None,
-                db_path: str = DEFAULT_DB) -> dict:
+                db_path: str = DEFAULT_DB,
+                pg_conninfo=None, domain_id=None) -> dict:
     """Clear suspect links of a node after review by re-stamping them.
 
     index selects one justification; None reviews all of the node's.
+    Raises NotImplementedError when pg_conninfo is given (SQLite only).
 
     Returns: {"node_id": str, "index": int | None, "restamped": list[str]}
     """
+    if pg_conninfo:
+        raise NotImplementedError("review_link is not supported with PostgreSQL")
     with _with_network(db_path, write=True) as net:
         restamped = net.review_links(node_id, index=index)
         return {"node_id": node_id, "index": index, "restamped": restamped}
@@ -3008,7 +3018,8 @@ def _read_export_nodes(path: Path) -> dict:
     return nodes
 
 
-def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None) -> dict:
+def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None,
+                pg_conninfo=None, domain_id=None) -> dict:
     """Take missing link fingerprints from current text (old stores).
 
     Never overwrites an existing fingerprint from current text, so it
@@ -3016,11 +3027,14 @@ def stamp_links(db_path: str = DEFAULT_DB, from_export: str | None = None) -> di
     earlier build of this store), first take that export's fingerprints
     for every justification whose type, antecedent set and outlist set
     are unchanged (Network.carry_links_from), so a store rebuilt from scratch
-    flags premises whose text changed between builds.
+    flags premises whose text changed between builds. Raises
+    NotImplementedError when pg_conninfo is given (SQLite only).
 
     Returns: {"stamped": int} and, with from_export, the carry counts
     ("carried", "matched", "no_equal", "gone", "old_has_fingerprints").
     """
+    if pg_conninfo:
+        raise NotImplementedError("stamp_links is not supported with PostgreSQL")
     old_nodes = None
     if from_export:
         path = Path(from_export)
