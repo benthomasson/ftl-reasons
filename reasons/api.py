@@ -2218,10 +2218,19 @@ def _restore_retraction(net, nid: str, ndata: dict) -> None:
     they are added. Any other node is not retracted: a derived node
     exported OUT without a retraction takes the value its justifications
     give, and the exported labelling is restored after all nodes are
-    added."""
+    added.
+
+    The retraction mark and the retraction time are kept together: a
+    retracted node takes the exported time, or keeps the time of this
+    retraction where the export has none (an earlier version wrote the
+    mark alone); a node not retracted has no time."""
     node = net.nodes[nid]
     if not node.metadata.get("_retracted") and _exported_retraction(ndata):
         net.retract(nid)
+    if node.metadata.get("_retracted"):
+        node.retracted_at = ndata.get("retracted_at") or node.retracted_at
+    else:
+        node.retracted_at = ""
 
 
 def import_json(json_file: str, db_path: str = DEFAULT_DB,
@@ -2299,12 +2308,11 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                         created_at=ndata.get("created_at", ""),
                         updated_at=ndata.get("updated_at", ""),
                     )
-                    # Restore a retraction the export records
+                    # Restore a retraction the export records, with its time
                     _restore_retraction(net, nid, ndata)
                     # Restore exact timestamps AFTER retract/assert to avoid overwrite
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
-                    node.retracted_at = ndata.get("retracted_at", "")
                     node.updated_at = ndata.get("updated_at", "")
                     added.add(nid)
                     nodes_imported += 1
@@ -2343,7 +2351,6 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                     _restore_retraction(net, nid, ndata)
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
-                    node.retracted_at = ndata.get("retracted_at", "")
                     node.updated_at = ndata.get("updated_at", "")
                     added.add(nid)
                     nodes_imported += 1
