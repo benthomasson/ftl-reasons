@@ -297,11 +297,8 @@ def describe(seed, ops):
 # --- export then import keeps every label and every retraction -----------------
 
 # Left out here: merge (it drops the retraction mark of a node it keeps from
-# theirs and retracts nodes theirs holds OUT by their justifications), and
-# challenge and defend (a node that named the challenge before it existed
-# is not evaluated again when it is created).
-ROUND_TRIP_KINDS = {k: w for k, w in ALL_KINDS.items()
-                    if k not in ("merge", "challenge", "defend")}
+# theirs and retracts nodes theirs holds OUT by their justifications).
+ROUND_TRIP_KINDS = {k: w for k, w in ALL_KINDS.items() if k != "merge"}
 
 
 @pytest.mark.parametrize("seed", range(N_SEEDS))

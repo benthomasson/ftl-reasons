@@ -116,7 +116,6 @@ class Network:
         if id in self.nodes:
             raise ValueError(f"Node '{id}' already exists")
         self.unsettled, self.undecided = [], []
-        pending = self._pending_references()
 
         if not created_at:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -138,7 +137,16 @@ class Network:
             verified_at=verified_at,
             retracted_at=retracted_at,
         )
+        self._insert_node(node, None)
+        return node
 
+    def _insert_node(self, node: Node, initial: dict[str, str] | None) -> None:
+        """Put a new node into the network, take the value its
+        justifications give, and propagate to the nodes that named its id
+        before it existed, recording in initial (when given) the value each
+        node had before it changed."""
+        id = node.id
+        pending = self._pending_references()
         self.nodes[id] = node
 
         # Register as dependent of antecedents (inlist) and outlist nodes.
@@ -150,7 +158,8 @@ class Network:
                     self.nodes[ref].dependents.add(id)
                 else:
                     pending.setdefault(ref, set()).add(id)
-        for referrer in pending.pop(id, ()):
+        referrers = pending.pop(id, ())
+        for referrer in referrers:
             if referrer in self.nodes and any(
                     id in j.antecedents or id in j.outlist
                     for j in self.nodes[referrer].justifications):
@@ -179,8 +188,7 @@ class Network:
         if node.dependents:
             # Nodes that named this id rest on it now; one of them may lie on
             # a component left without a labelling, which may now have one.
-            self._propagate(id, relabel=bool(self._unsettled_marks()))
-        return node
+            self._propagate(id, initial, relabel=bool(self._unsettled_marks()))
 
     def retract(self, node_id: str, reason: str = "") -> list[str]:
         """Mark a node OUT and propagate the retraction cascade.
@@ -611,13 +619,18 @@ class Network:
     def challenge(self, target_id: str, reason: str, challenge_id: str | None = None) -> dict:
         """Challenge a node — create a challenge node and add it to the target's outlist.
 
-        The challenge node is a premise (IN by default), so the target
-        immediately goes OUT (unless it has another justification that
-        doesn't include this challenge in its outlist).
+        The challenge node is a premise (IN by default) and is added to the
+        outlist of every justification the target has, so the target goes
+        OUT whatever justification held it IN. It can come IN again when the
+        challenge goes OUT (a defence, or a retraction of the challenge) or
+        through a justification added later.
 
         If the target is a premise (no justifications), it is converted
         to a justified node with an SL justification that has the
         challenge in its outlist.
+
+        The challenge node is added as add_node adds a node, so nodes that
+        named its id before it existed are evaluated again.
 
         Returns: {"challenge_id": str, "target_id": str, "changed": list[str]}
         """
@@ -640,13 +653,16 @@ class Network:
         self.unsettled, self.undecided = [], []
 
         # Create the challenge node (premise — IN by default)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         challenge_node = Node(
             id=challenge_id,
             text=reason,
             metadata={"challenge_target": target_id},
+            created_at=now,
+            updated_at=now,
         )
-        self.nodes[challenge_id] = challenge_node
-        self._log("add", challenge_id, "IN")
+        initial: dict[str, str] = {}
+        self._insert_node(challenge_node, initial)
 
         # Add challenge to target's outlist
         if target.justifications:
@@ -677,7 +693,7 @@ class Network:
             self._log("challenge", target_id, new_value)
         else:
             self._log("challenge", target_id, f"unchanged ({old_value})")
-        changed = self._settle(target_id, old_value)
+        changed = self._settle(target_id, old_value, initial)
 
         return self._with_unsettled(
             {"challenge_id": challenge_id, "target_id": target_id, "changed": changed})
