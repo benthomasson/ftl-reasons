@@ -2239,7 +2239,9 @@ class PgApi:
         """Import a network from parsed JSON export data.
 
         Uses topological sort to add nodes in dependency order,
-        then propagates truth values and applies overrides.
+        then propagates truth values and applies overrides. A node the
+        domain already holds is skipped and left as it is: its value and
+        times are not taken from the export.
         """
         pid = self.domain_id
         remaining = dict(data.get("nodes", {}))
@@ -2264,6 +2266,9 @@ class PgApi:
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
             added = {r[0] for r in cur.fetchall()}
+            # The nodes this import adds; one the domain holds already is
+            # skipped and left as it is, as the SQLite import leaves it.
+            imported = set()
 
             all_node_ids = set(remaining.keys())
             max_passes = len(remaining) + 1
@@ -2296,6 +2301,7 @@ class PgApi:
                             updated_at=ndata.get("updated_at", ""),
                         )
                         added.add(nid)
+                        imported.add(nid)
                         nodes_imported += 1
                     else:
                         next_remaining[nid] = ndata
@@ -2318,6 +2324,7 @@ class PgApi:
                             updated_at=ndata.get("updated_at", ""),
                         )
                         added.add(nid)
+                        imported.add(nid)
                         nodes_imported += 1
                     break
                 remaining = next_remaining
@@ -2328,6 +2335,8 @@ class PgApi:
 
         with self.conn.cursor() as cur:
             for nid, ndata in data.get("nodes", {}).items():
+                if nid not in imported:
+                    continue
                 target_tv = ndata.get("truth_value", "IN")
                 cur.execute(
                     "SELECT truth_value FROM rms_nodes "
