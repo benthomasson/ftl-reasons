@@ -2262,7 +2262,8 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
     """Import a network from a JSON file (produced by export).
 
     Reconstructs the full network: nodes with justifications, truth values,
-    metadata, and nogoods. This is a lossless round-trip with export.
+    metadata, and nogoods. This is a lossless round-trip with export. A node
+    the store already holds is skipped and keeps its value and retraction.
 
     Returns: {"nodes_imported": int, "nogoods_imported": int}
     """
@@ -2287,6 +2288,9 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
         # Topological sort: add nodes whose antecedents are already in the network first
         remaining = dict(data.get("nodes", {}))
         added = set(net.nodes.keys())
+        # The nodes this import adds; a node the store already holds is
+        # skipped, and the export's value and retraction are not restored on it.
+        imported = set()
         nodes_imported = 0
         skipped = 0
 
@@ -2339,6 +2343,7 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                     node.verified_at = ndata.get("verified_at", "")
                     node.updated_at = ndata.get("updated_at", "")
                     added.add(nid)
+                    imported.add(nid)
                     nodes_imported += 1
                 else:
                     next_remaining[nid] = ndata
@@ -2377,6 +2382,7 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                     node.verified_at = ndata.get("verified_at", "")
                     node.updated_at = ndata.get("updated_at", "")
                     added.add(nid)
+                    imported.add(nid)
                     nodes_imported += 1
                 break
             remaining = next_remaining
@@ -2384,12 +2390,16 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
         # A node on a cycle is added before what it rests on, so the value it
         # takes then can differ from the exported one, which may be one of
         # several labellings a cycle through an outlist admits. Restore the
-        # exported values of derived nodes that are not retracted and label
-        # the network again: a labelling that is consistent and founded is
-        # kept, so such an export comes back as it was; a cycle an earlier
-        # version let hold itself IN is labelled from the definition.
+        # exported values of derived nodes this import added that are not
+        # retracted and label the network again: a labelling that is
+        # consistent and founded is kept, so such an export comes back as it
+        # was; a cycle an earlier version let hold itself IN is labelled from
+        # the definition. A node the store held keeps its value, as it would
+        # if the export did not hold it.
         restored = False
         for nid, ndata in data.get("nodes", {}).items():
+            if nid not in imported:
+                continue
             node = net.nodes.get(nid)
             value = ndata.get("truth_value")
             if (node is not None and node.justifications and value in ("IN", "OUT")
