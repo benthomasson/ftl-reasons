@@ -2352,10 +2352,11 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
 
         # A node on a cycle is added before what it rests on, so the value it
         # takes then can differ from the exported one, which may be one of
-        # several labellings the cycle admits (or a cycle that supports
-        # itself). Restore the exported values of derived nodes that are not
-        # retracted and label the network again: a labelling that is
-        # consistent is kept, so a consistent export comes back as it was.
+        # several labellings a cycle through an outlist admits. Restore the
+        # exported values of derived nodes that are not retracted and label
+        # the network again: a labelling that is consistent and founded is
+        # kept, so such an export comes back as it was; a cycle an earlier
+        # version let hold itself IN is labelled from the definition.
         restored = False
         for nid, ndata in data.get("nodes", {}).items():
             node = net.nodes.get(nid)
