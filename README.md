@@ -124,6 +124,22 @@ reasons export-markdown -o beliefs.md
 reasons check-stale
 # 5 fresh, 14 STALE (of 19 checked)
 
+# Check for premises rewritten since a justification was written
+# (a premise amended in place stays IN, so nothing is retracted)
+reasons check-links
+#   SUSPECT  kettle-boils j0 <- boiling-point (antecedent)
+# 1 suspect link(s) of 12 checked
+reasons review-link kettle-boils   # after re-reading the premise
+
+# A store rebuilt from scratch on every build stamps every link fresh;
+# carry the previous build's fingerprints to see what changed between builds.
+# Carry once per build, before reviewing: the same export applied again after
+# a review-link brings the flag back (it errs toward a flag).
+reasons stamp-links --from prev/network.json   # after building the new store
+reasons check-links
+reasons review-link NODE                       # after reading each flagged premise
+reasons export -o network.json                 # the next build carries from this
+
 # Token-budgeted summary for context injection
 reasons compact --budget 500
 
@@ -186,8 +202,12 @@ reasons list --challenged
 | `reasons export` | Export network as JSON |
 | `reasons export-markdown` | Export as beliefs.md-compatible markdown (`-o FILE` to write) |
 | `reasons check-stale` | Check IN nodes for source file hash changes (a node pinned to lines is stale only when those lines' text changed; text found at other lines is reported as MOVED). A pin made before lines hashes existed is checked against the whole file until it has one; `--git` takes it from the pinned commit where that text still stands at the pinned lines, `--upgrade-hashes` from an unchanged file. Binary or non-UTF-8 files are checked whole |
-| `reasons check-quotes` | Check that quotations in belief text (`«…»`, `”…”`, `”…”`) stand in the source files; exits 1 on a missing one (`--all`, `--node ID`, `--format json`, `--strict`, `--visible-to`) |
+| `reasons check-quotes` | Check that quotations in belief text (`«…»`, `“…”`, `"…"`) stand in the source files; exits 1 on a missing one (`--all`, `--node ID`, `--min-length N`, `--format json`, `--strict`, `--visible-to`) |
 | `reasons pin-lines ID START END` | Pin a node to lines of its source file (refused past the file's end) and store a hash of their text |
+| `reasons check-links` | List justifications whose antecedent or outlist text changed since written (exit 1 if any) |
+| `reasons review-link ID` | Clear suspect links of a node after review (`--index N` for one justification) |
+| `reasons stamp-links` | Take missing link fingerprints from current text (stores created before `check-links`) |
+| `reasons stamp-links --from FILE` | Take fingerprints from an earlier export for justifications whose structure is unchanged (stores rebuilt from scratch); never clears a suspect link |
 | `reasons compact` | Token-budgeted summary (`--budget N`, `--no-truncate`) |
 
 ## Semantic search
@@ -236,7 +256,7 @@ the network's own justifications and nogoods.
 uv run --extra test pytest tests/ -v
 ```
 
-2,149 tests covering propagation, retraction cascades, restoration, multiple justifications, diamond dependencies, nogoods, dependency-directed backtracking, non-monotonic justifications (outlist), dialectical argumentation (challenge/defend), explain traces, SQLite round-trips, beliefs.md import, export-markdown, check-stale, check-quotes, hash-sources, compact, search, and list.
+2,400 tests covering propagation, retraction cascades, restoration, multiple justifications, diamond dependencies, nogoods, dependency-directed backtracking, non-monotonic justifications (outlist), dialectical argumentation (challenge/defend), explain traces, SQLite round-trips, beliefs.md import, export-markdown, check-stale, check-quotes, suspect links, hash-sources, compact, search, and list.
 
 ## References
 
