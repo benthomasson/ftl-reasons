@@ -86,7 +86,7 @@ uv run reasons log                               # propagation history
 uv run --extra test pytest tests/ -v
 ```
 
-211 tests covering all features.
+2,400 tests covering all features.
 
 ## Design Decisions
 
