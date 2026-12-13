@@ -147,11 +147,13 @@ CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status);
 @dataclass
 class _Loaded:
     """What a Storage loaded, for save to write only what differs: the
-    network object, PRAGMA data_version at the load, the nodes rows and the
+    network object, PRAGMA data_version and the connection's total_changes
+    at the load, the nodes rows and the
     justification rows of each node as read (in the column order save
     writes), and the propagation log entries."""
     network: Network
     data_version: int
+    total_changes: int
     rows: dict[str, tuple]
     justifications: dict[str, list[tuple]]
     log: list[tuple]
@@ -194,6 +196,11 @@ class Storage:
         if fts_sql and f"tokenize='{FTS_TOKENIZE}'" not in fts_sql[0]:
             self.conn.execute("DROP TABLE nodes_fts")
             self.conn.execute(FTS_CREATE)
+            self.conn.execute("INSERT INTO nodes_fts (id, text) SELECT id, text FROM nodes")
+            self.conn.commit()
+        if "nodes_fts" not in pre_tables:
+            # A store created before 2026-03-21 has no full-text index;
+            # SCHEMA created it empty, so every node is indexed now.
             self.conn.execute("INSERT INTO nodes_fts (id, text) SELECT id, text FROM nodes")
             self.conn.commit()
         if "text_hash" not in cols:
@@ -269,13 +276,46 @@ class Storage:
         with self.conn:
             if loaded is not None:
                 self.conn.execute("BEGIN IMMEDIATE")
-                if self._data_version() != loaded.data_version:
+                if not self._unchanged_since_load(network, loaded):
                     loaded = None
             if loaded is None:
                 self._save_all(network)
             else:
                 self._save_changes(network, loaded)
             self._save_network_tables(network)
+
+    def _unchanged_since_load(self, network: Network, loaded: "_Loaded") -> bool:
+        """Whether the rows loaded are still the database's and the network
+        keeps their order, so that writing what differs leaves what a whole
+        rewrite leaves: no commit by another connection (PRAGMA
+        data_version) nor through this one (total_changes) since the load;
+        the nodes loaded come in the network in the order they were loaded,
+        before any node added (a node removed and added again comes last
+        in the network and is written last by a whole rewrite); and the
+        full-text index holds a row per node (a store created before
+        2026-03-21 had none, and only a whole rewrite indexes every
+        node)."""
+        if self._data_version() != loaded.data_version or \
+                self.conn.total_changes != loaded.total_changes:
+            return False
+        expected = iter([nid for nid in loaded.rows if nid in network.nodes])
+        added = False
+        for nid in network.nodes:
+            if nid not in loaded.rows:
+                added = True
+            elif added or nid != next(expected):
+                return False
+        return self._indexed_count() == \
+            self.conn.execute("SELECT count(*) FROM nodes").fetchone()[0]
+
+    def _indexed_count(self) -> int:
+        """Rows in the full-text index, read from its docsize table (a row
+        per document, 0.1 ms on 5623 nodes against 2-4 ms for counting
+        nodes_fts itself), or by counting where that table is absent."""
+        try:
+            return self.conn.execute("SELECT count(*) FROM nodes_fts_docsize").fetchone()[0]
+        except sqlite3.OperationalError:
+            return self.conn.execute("SELECT count(*) FROM nodes_fts").fetchone()[0]
 
     def _data_version(self) -> int:
         """Changes whenever another connection commits to the database."""
@@ -670,7 +710,8 @@ class Storage:
                 rows[nid] = (nid, text, truth_value, supporting_j, source, source_url,
                              source_hash, text_hash, date, meta_json, created_at,
                              updated_at, reviewed_at, verified_at, retracted_at)
-            self._loaded = _Loaded(network, data_version, rows, justification_rows, log_rows)
+            self._loaded = _Loaded(network, data_version, self.conn.total_changes,
+                                   rows, justification_rows, log_rows)
         return network
 
     def close(self) -> None:

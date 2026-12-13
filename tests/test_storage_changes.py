@@ -196,3 +196,66 @@ def test_api_round_trip_through_the_differences(store_path):
     api.clear_network_cache(store_path)
     net = Storage(store_path).load()
     assert net.nodes["p0"].truth_value == "IN" and net.nodes["d0"].truth_value == "IN"
+
+
+def test_a_store_without_the_search_index_is_indexed_whole(tmp_path):
+    """Stores created before 2026-03-21 have no nodes_fts. After one write
+    through the api every node is indexed and found, as a whole rewrite
+    leaves it."""
+    path = str(tmp_path / "old.db")
+    api.init_db(db_path=path)
+    for i in range(5):
+        api.add_node(f"p{i}", f"premise about caching {i}", db_path=path)
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE nodes_fts")
+    conn.commit()
+    conn.close()
+    api.clear_network_cache(path)
+    api.add_node("n", "a new note on caching", db_path=path)
+    conn = sqlite3.connect(path)
+    indexed = sorted(r[0] for r in conn.execute(
+        "SELECT id FROM nodes_fts WHERE nodes_fts MATCH 'caching'"))
+    conn.close()
+    assert indexed == ["n", "p0", "p1", "p2", "p3", "p4"]
+
+
+def test_an_index_out_of_step_with_the_nodes_is_written_whole(store_path, tmp_path):
+    conn = sqlite3.connect(store_path)
+    conn.execute("DELETE FROM nodes_fts WHERE id IN ('p1', 'd2')")
+    conn.commit()
+    conn.close()
+    mine, whole, used = save_both(store_path, tmp_path, "retract", 0)
+    assert mine == whole and not used
+
+
+def test_a_commit_through_the_loading_connection_falls_back_to_the_whole_rewrite(store_path, tmp_path):
+    """A commit through store.conn itself does not change PRAGMA
+    data_version; the row it changed must not survive the save."""
+    store = Storage(store_path)
+    net = store.load()
+    store.conn.execute("UPDATE nodes SET text = 'changed behind the network' WHERE id = 'p0'")
+    store.conn.commit()
+    net.retract("p1")
+    whole = str(tmp_path / "whole.db")
+    shutil.copyfile(store_path, whole)
+    store.save(net)
+    store.close()
+    other = Storage(whole)
+    other.save(net)
+    other.close()
+    assert dump(store_path) == dump(whole)
+    assert Storage(store_path).load().nodes["p0"].text == "premise 0"
+
+
+def test_an_id_removed_and_added_again_is_written_where_a_whole_rewrite_writes_it(store_path, tmp_path):
+    """Removing a node and adding one with the same id moves it last in
+    the network; the load order after the save is the network's, as a
+    whole rewrite leaves it."""
+    EDITS["readd"] = lambda net, rng: (net.nodes.pop("d3"), net._rebuild_dependents(),
+                                       net.add_node("d3", "derived 3 again", [Justification("SL", ["p3"])]))
+    try:
+        mine, whole, _ = save_both(store_path, tmp_path, "readd", 0)
+    finally:
+        del EDITS["readd"]
+    assert mine == whole
+    assert [r[0] for r in mine["nodes"]][-1] == "d3"
