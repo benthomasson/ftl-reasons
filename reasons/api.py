@@ -5818,20 +5818,20 @@ def _rewrite_dependents(net, old_id: str, new_id: str):
     """Rewrite justifications that reference old_id to point at new_id.
 
     Updates both the justification antecedents/outlist and the dependents
-    reverse index so that derived beliefs survive deduplication.
+    reverse index so that derived beliefs survive deduplication. The
+    rewrite can close a cycle of antecedents, so the network's indexes of
+    references are rebuilt (_rebuild_dependents), which also drops what it
+    knew of its cycles.
     """
     old_node = net.nodes[old_id]
-    new_node = net.nodes[new_id]
     for dep_id in list(old_node.dependents):
         dep = net.nodes[dep_id]
         for j in dep.justifications:
             if old_id in j.antecedents:
                 j.antecedents = [new_id if a == old_id else a for a in j.antecedents]
-                new_node.dependents.add(dep_id)
             if old_id in j.outlist:
                 j.outlist = [new_id if o == old_id else o for o in j.outlist]
-                new_node.dependents.add(dep_id)
-        old_node.dependents.discard(dep_id)
+    net._rebuild_dependents()
 
 
 def list_clusters(
