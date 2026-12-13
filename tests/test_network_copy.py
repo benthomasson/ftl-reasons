@@ -117,3 +117,17 @@ def test_what_if_answers_as_on_a_deep_copy_and_leaves_the_store(tmp_path, monkey
         assert pickle.dumps(net) == held
     monkeypatch.setattr(Network, "copy", lambda self: copy.deepcopy(self))
     assert answers() == mine
+
+
+def test_a_superseded_nodes_access_tags_are_not_shared_with_its_successor(tmp_path):
+    """supersede with a text gives the new node the old one's access tags;
+    a list shared by both would be split by Network.copy, which
+    copy_problem reports."""
+    db = str(tmp_path / "s.db")
+    api.init_db(db_path=db)
+    api.add_node("old", "old text", access_tags=["team"], db_path=db)
+    api.add_node("uses", "rests on old", sl="old", db_path=db)
+    api.supersede_with_text("old", "new text", new_id="new", db_path=db)
+    _, net = api._network_cache[db]
+    assert net.nodes["new"].metadata["access_tags"] == ["team"]
+    assert copy_problem(net, "uses") is None
