@@ -7,7 +7,6 @@ or argparse. Each function opens the database, operates, saves, and closes.
 All functions return dicts suitable for JSON serialization.
 """
 
-import copy
 import json
 import logging
 import os
@@ -539,7 +538,7 @@ def what_if_retract(node_id: str, db_path: str = DEFAULT_DB,
             }
 
         # Work on a copy to avoid corrupting the cached network
-        net = copy.deepcopy(net)
+        net = net.copy()
 
         # Snapshot truth values before
         before = {nid: n.truth_value for nid, n in net.nodes.items()}
@@ -606,7 +605,7 @@ def what_if_assert(node_id: str, db_path: str = DEFAULT_DB,
             }
 
         # Work on a copy to avoid corrupting the cached network
-        net = copy.deepcopy(net)
+        net = net.copy()
 
         # Snapshot truth values before
         before = {nid: n.truth_value for nid, n in net.nodes.items()}
@@ -674,7 +673,7 @@ def what_if_supersede(old_id: str, new_text: str, new_id: str | None = None,
                 "total_affected": 0,
             }
 
-        net = copy.deepcopy(net)
+        net = net.copy()
 
         if not new_id:
             base = f"{old_id}-v2"
