@@ -2,9 +2,18 @@
 
 This module provides standalone functions that any Python caller can use
 (CLI, LangGraph tools, scripts) without dealing with Storage lifecycle
-or argparse. Each function opens the database, operates, saves, and closes.
+or argparse. A function that reads or changes a network takes db_path
+(or a PostgreSQL connection) and loads the network through _with_network,
+which keeps the last network loaded from each path in memory while the
+file is unchanged; a function that changes the network saves it before
+returning. The what-if functions work on a copy and save nothing;
+clear_network_cache only drops that memory; the functions whose names
+start with an underscore are helpers.
 
-All functions return dicts suitable for JSON serialization.
+Most functions return dicts suitable for JSON serialization; a few return
+a string (export_markdown, export_card, compact, lookup, search, and the
+writers of plan files), a list (get_belief_set, list_nogoods, the plan
+parsers) or nothing (clear_network_cache), as their annotations state.
 """
 
 import copy
@@ -383,6 +392,8 @@ def add_node(
         if accepted_pr:
             metadata["accepted_pr"] = accepted_pr
 
+        for j in justifications:
+            net._refuse_own_outlist(node_id, j)
         node = net.add_node(
             id=node_id,
             text=text,
@@ -399,6 +410,7 @@ def add_node(
             "type": jtype,
             "premise_count": max_premises,
         }
+        _add_unsettled(net, result)
 
     return result
 
@@ -506,7 +518,8 @@ def retract_node(node_id: str, reason: str = "", db_path: str = DEFAULT_DB,
                         })
                     break
 
-        return {"changed": changed, "went_out": went_out, "went_in": went_in, "restoration_hints": hints}
+        return _add_unsettled(net, {"changed": changed, "went_out": went_out, "went_in": went_in,
+                                    "restoration_hints": hints})
 
 
 def what_if_retract(node_id: str, db_path: str = DEFAULT_DB,
@@ -756,7 +769,11 @@ def assert_node(node_id: str, db_path: str = DEFAULT_DB,
                 pg_conninfo=None, domain_id=None) -> dict:
     """Assert a node and cascade restoration.
 
-    Returns: {"changed": list[str], "went_out": list[str], "went_in": list[str]}
+    Ends the node's retraction: a premise goes IN, a derived node takes the
+    value its justifications give.
+
+    Returns: {"changed": list[str], "went_out": list[str], "went_in": list[str],
+              "truth_value": str}
     """
     if pg_conninfo:
         return _pg_dispatch(pg_conninfo, domain_id, "assert_node",
@@ -767,7 +784,8 @@ def assert_node(node_id: str, db_path: str = DEFAULT_DB,
         changed = net.assert_node(node_id)
         went_out = [nid for nid in changed if before.get(nid) == "IN" and net.nodes[nid].truth_value == "OUT"]
         went_in = [nid for nid in changed if before.get(nid) == "OUT" and net.nodes[nid].truth_value == "IN"]
-        return {"changed": changed, "went_out": went_out, "went_in": went_in}
+        return _add_unsettled(net, {"changed": changed, "went_out": went_out, "went_in": went_in,
+                                    "truth_value": net.nodes[node_id].truth_value})
 
 
 def propagate(db_path: str = DEFAULT_DB,
@@ -776,7 +794,19 @@ def propagate(db_path: str = DEFAULT_DB,
         return _pg_dispatch(pg_conninfo, domain_id, "propagate")
     with _with_network(db_path, write=True) as net:
         changed = net.recompute_all()
-    return {"changed": changed}
+        return _add_unsettled(net, {"changed": changed})
+
+
+def _add_unsettled(net, result: dict) -> dict:
+    """List the components the operation left without a consistent value:
+    "unsettled", cycles through an outlist that have no admissible
+    labelling given the values they rest on outside them; and
+    "undecided", components whose search stopped at its bound first."""
+    if net.unsettled:
+        result["unsettled"] = [list(c) for c in net.unsettled]
+    if net.undecided:
+        result["undecided"] = [list(c) for c in net.undecided]
+    return result
 
 
 def get_status(visible_to: list[str] | None = None, db_path: str = DEFAULT_DB,
@@ -1706,7 +1736,7 @@ def migrate_retract_to_defeaters(
 
             # Clear the string-based retract metadata
             node.metadata.pop("retract_reason", None)
-            node.metadata.pop("_retracted", None)
+            net._clear_retraction(node)
 
             migrated.append({
                 "id": nid,
@@ -1849,12 +1879,12 @@ def add_nogood(node_ids: list[str], db_path: str = DEFAULT_DB,
 
         changed = net.add_nogood(node_ids)
         ng = net.nogoods[-1]
-        return {
+        return _add_unsettled(net, {
             "nogood_id": ng.id,
             "nodes": ng.nodes,
             "changed": changed,
             "backtracked_to": backtracked_to,
-        }
+        })
 
 
 def get_belief_set(db_path: str = DEFAULT_DB,
@@ -1936,6 +1966,7 @@ def export_network(visible_to: list[str] | None = None, db_path: str = DEFAULT_D
                 "reviewed_at": n.reviewed_at,
                 "verified_at": n.verified_at,
                 "retracted_at": n.retracted_at,
+                "retracted": bool(n.metadata.get("_retracted")),
             }
             for nid, n in sorted(net.nodes.items())
             if visible_to is None or _is_visible(n, visible_to)
@@ -2173,12 +2204,66 @@ def sync_agent(
         )
 
 
+def _exported_retraction(ndata: dict) -> bool:
+    """Whether an exported node records a retraction.
+
+    Export records the retraction mark as "retracted" with the retraction
+    time. An export written before 2026-04-18 kept the mark inside the
+    metadata ("_retracted"); one written after that and before the mark was
+    exported has the time alone. Both are read instead. A premise exported
+    OUT can only be retracted. A derived node exported OUT without a
+    retraction is OUT by its justifications."""
+    if ndata.get("truth_value") != "OUT":
+        return False
+    if "retracted" in ndata:
+        recorded = bool(ndata["retracted"])
+    else:
+        recorded = bool(ndata.get("metadata", {}).get("_retracted")
+                        or ndata.get("retracted_at"))
+    return recorded or not ndata.get("justifications")
+
+
+def _metadata_to_add(ndata: dict) -> dict:
+    """The metadata an exported node is added with. The retraction mark
+    inside it (an export written before 2026-04-18) is kept only where the
+    export records the node as retracted (_exported_retraction); a version
+    before April could keep the mark on a node it held IN, which is read as
+    not retracted, as storage.load reads such a stored node."""
+    metadata = dict(ndata.get("metadata", {}))
+    if not _exported_retraction(ndata):
+        metadata.pop("_retracted", None)
+    return metadata
+
+
+def _restore_retraction(net, nid: str, ndata: dict) -> None:
+    """Retract a node the export records as retracted (_exported_retraction)
+    again, also where its justifications gave OUT when it was added (a node
+    on a cycle is added before what it rests on), or it would come IN once
+    they are added. Any other node is not retracted: a derived node
+    exported OUT without a retraction takes the value its justifications
+    give, and the exported labelling is restored after all nodes are
+    added.
+
+    The retraction mark and the retraction time are kept together: a
+    retracted node takes the exported time, or keeps the time of this
+    retraction where the export has none (an earlier version wrote the
+    mark alone); a node not retracted has no time."""
+    node = net.nodes[nid]
+    if not node.metadata.get("_retracted") and _exported_retraction(ndata):
+        net.retract(nid)
+    if node.metadata.get("_retracted"):
+        node.retracted_at = ndata.get("retracted_at") or node.retracted_at
+    else:
+        node.retracted_at = ""
+
+
 def import_json(json_file: str, db_path: str = DEFAULT_DB,
                 pg_conninfo=None, domain_id=None) -> dict:
     """Import a network from a JSON file (produced by export).
 
     Reconstructs the full network: nodes with justifications, truth values,
-    metadata, and nogoods. This is a lossless round-trip with export.
+    metadata, and nogoods. This is a lossless round-trip with export. A node
+    the store already holds is skipped and keeps its value and retraction.
 
     Returns: {"nodes_imported": int, "nogoods_imported": int}
     """
@@ -2203,6 +2288,9 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
         # Topological sort: add nodes whose antecedents are already in the network first
         remaining = dict(data.get("nodes", {}))
         added = set(net.nodes.keys())
+        # The nodes this import adds; a node the store already holds is
+        # skipped, and the export's value and retraction are not restored on it.
+        imported = set()
         nodes_imported = 0
         skipped = 0
 
@@ -2244,23 +2332,18 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                         source_url=ndata.get("source_url", ""),
                         source_hash=ndata.get("source_hash", ""),
                         date=ndata.get("date", ""),
-                        metadata=ndata.get("metadata", {}),
+                        metadata=_metadata_to_add(ndata),
                         created_at=ndata.get("created_at", ""),
                         updated_at=ndata.get("updated_at", ""),
                     )
-                    # Restore exact truth value (may differ from computed if retracted)
-                    target_tv = ndata.get("truth_value", "IN")
-                    if node.truth_value != target_tv:
-                        if target_tv == "OUT":
-                            net.retract(nid)
-                        else:
-                            net.assert_node(nid)
+                    # Restore a retraction the export records, with its time
+                    _restore_retraction(net, nid, ndata)
                     # Restore exact timestamps AFTER retract/assert to avoid overwrite
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
-                    node.retracted_at = ndata.get("retracted_at", "")
                     node.updated_at = ndata.get("updated_at", "")
                     added.add(nid)
+                    imported.add(nid)
                     nodes_imported += 1
                 else:
                     next_remaining[nid] = ndata
@@ -2290,24 +2373,41 @@ def import_json(json_file: str, db_path: str = DEFAULT_DB,
                         source_url=ndata.get("source_url", ""),
                         source_hash=ndata.get("source_hash", ""),
                         date=ndata.get("date", ""),
-                        metadata=ndata.get("metadata", {}),
+                        metadata=_metadata_to_add(ndata),
                         created_at=ndata.get("created_at", ""),
                         updated_at=ndata.get("updated_at", ""),
                     )
-                    target_tv = ndata.get("truth_value", "IN")
-                    if node.truth_value != target_tv:
-                        if target_tv == "OUT":
-                            net.retract(nid)
-                        else:
-                            net.assert_node(nid)
+                    _restore_retraction(net, nid, ndata)
                     node.reviewed_at = ndata.get("reviewed_at", "")
                     node.verified_at = ndata.get("verified_at", "")
-                    node.retracted_at = ndata.get("retracted_at", "")
                     node.updated_at = ndata.get("updated_at", "")
                     added.add(nid)
+                    imported.add(nid)
                     nodes_imported += 1
                 break
             remaining = next_remaining
+
+        # A node on a cycle is added before what it rests on, so the value it
+        # takes then can differ from the exported one, which may be one of
+        # several labellings a cycle through an outlist admits. Restore the
+        # exported values of derived nodes this import added that are not
+        # retracted and label the network again: a labelling that is
+        # consistent and founded is kept, so such an export comes back as it
+        # was; a cycle an earlier version let hold itself IN is labelled from
+        # the definition. A node the store held keeps its value, as it would
+        # if the export did not hold it.
+        restored = False
+        for nid, ndata in data.get("nodes", {}).items():
+            if nid not in imported:
+                continue
+            node = net.nodes.get(nid)
+            value = ndata.get("truth_value")
+            if (node is not None and node.justifications and value in ("IN", "OUT")
+                    and node.truth_value != value and not node.metadata.get("_retracted")):
+                node.truth_value = value
+                restored = True
+        if restored:
+            net.recompute_all()
 
         # Import nogoods
 
@@ -4164,6 +4264,10 @@ def _compute_sync_diff(db_nodes, disk_nodes):
         elif in_db and in_file:
             db_node = db_nodes[nid]
             file_node = disk_nodes[nid]
+            if "retracted" not in file_node:
+                # A file exported before the retraction mark was: the
+                # retraction time it holds stands for the mark.
+                db_node = {k: v for k, v in db_node.items() if k != "retracted"}
             if db_node.get("text") != file_node.get("text"):
                 changed.append((nid, "text"))
             elif db_node.get("truth_value") != file_node.get("truth_value"):
@@ -4365,7 +4469,12 @@ def merge_networks(
                     break
                 remaining = next_remaining
 
-            # Phase 3: apply conflict resolutions
+            # Phase 3: apply conflict resolutions. A node kept from theirs
+            # takes their justifications and their retraction (mark and time
+            # together, read as import reads them); the network is then
+            # labelled from the definition, as their values may not be the
+            # ones our other nodes give.
+            replaced = False
             for conflict, use_theirs in resolution_decisions:
                 if not use_theirs:
                     continue
@@ -4374,13 +4483,6 @@ def merge_networks(
                 existing = net.nodes[nid]
                 existing.text = ndata.get("text", existing.text)
                 jlist = ndata.get("justifications", [])
-                for j in existing.justifications:
-                    for ant_id in j.antecedents:
-                        if ant_id in net.nodes:
-                            net.nodes[ant_id].dependents.discard(nid)
-                    for out_id in j.outlist:
-                        if out_id in net.nodes:
-                            net.nodes[out_id].dependents.discard(nid)
                 existing.justifications = [
                     Justification(
                         type=j["type"],
@@ -4391,31 +4493,38 @@ def merge_networks(
                     )
                     for j in jlist
                 ]
-                for j in existing.justifications:
-                    for ant_id in j.antecedents:
-                        if ant_id in net.nodes:
-                            net.nodes[ant_id].dependents.add(nid)
-                    for out_id in j.outlist:
-                        if out_id in net.nodes:
-                            net.nodes[out_id].dependents.add(nid)
-                target_tv = ndata.get("truth_value", "IN")
-                if existing.truth_value != target_tv:
-                    if target_tv == "OUT":
-                        net.retract(nid)
-                    else:
-                        net.assert_node(nid)
                 for field in (
                     "source", "source_url", "source_hash", "text_hash",
                     "date", "updated_at", "reviewed_at", "verified_at",
-                    "retracted_at",
                 ):
                     val = ndata.get(field, "")
                     if val:
                         setattr(existing, field, val)
-                existing.metadata = ndata.get("metadata", {})
+                # Their private keys are not taken (an export written before
+                # 2026-04-18 carries the retraction mark among them); ours
+                # are kept, except the retraction mark, which follows the
+                # retraction their export records.
+                was_retracted = bool(existing.metadata.get("_retracted"))
+                private = {k: v for k, v in existing.metadata.items()
+                           if k.startswith("_") and k != "_retracted"}
+                public = {k: v for k, v in ndata.get("metadata", {}).items()
+                          if not k.startswith("_")}
+                existing.metadata = {**public, **private}
+                if _exported_retraction(ndata):
+                    existing.retracted_at = ndata.get("retracted_at") or (
+                        existing.retracted_at if was_retracted else "")
+                    net._mark_retracted(existing)
+                else:
+                    net._clear_retraction(existing)
+                    if not existing.justifications:
+                        existing.truth_value = "IN"  # a premise not retracted
                 import_si = ndata.get("supporting_justification")
                 if import_si is not None:
                     existing.supporting_justification = import_si
+                replaced = True
+            if replaced:
+                net._rebuild_dependents()
+                net.recompute_all()
 
         conflict_details = [
             {
@@ -4465,19 +4574,15 @@ def _merge_add_node(net, nid, ndata):
         source_url=ndata.get("source_url", ""),
         source_hash=ndata.get("source_hash", ""),
         date=ndata.get("date", ""),
-        metadata=ndata.get("metadata", {}),
+        metadata=_metadata_to_add(ndata),
         created_at=ndata.get("created_at", ""),
         updated_at=ndata.get("updated_at", ""),
     )
-    target_tv = ndata.get("truth_value", "IN")
-    if node.truth_value != target_tv:
-        if target_tv == "OUT":
-            net.retract(nid)
-        else:
-            net.assert_node(nid)
+    # A retraction their export records, with its time (as import reads it);
+    # any other node takes the value its justifications give.
+    _restore_retraction(net, nid, ndata)
     node.reviewed_at = ndata.get("reviewed_at", "")
     node.verified_at = ndata.get("verified_at", "")
-    node.retracted_at = ndata.get("retracted_at", "")
     node.updated_at = ndata.get("updated_at", "")
     import_si = ndata.get("supporting_justification")
     if import_si is not None:
@@ -5741,21 +5846,80 @@ def apply_contradiction_plan(
 def _rewrite_dependents(net, old_id: str, new_id: str):
     """Rewrite justifications that reference old_id to point at new_id.
 
-    Updates both the justification antecedents/outlist and the dependents
-    reverse index so that derived beliefs survive deduplication.
+    old_id is a duplicate of new_id, the node kept. A dependent's
+    antecedents and outlist are rewritten from old_id to new_id, so that
+    derived beliefs survive deduplication. The kept node itself is never
+    written as naming itself, since a justification that names its own node
+    never holds it IN:
+    - "new because old, rest" takes old's place by old's own support: one
+      justification (rest plus that justification) for each of old's, any
+      of them naming old or new dropped; when old is a premise this drops
+      the reference, and if nothing is left the kept node holds outright and
+      becomes a premise, as old was;
+    - "new unless old" is dropped.
+    If that would leave the kept node with no justification, the rewrite
+    would make it a premise it never was, so ValueError is raised before
+    anything is written.
+
+    The labels are left as they were: the caller brings them to an
+    admissible labelling (Network.recompute_all) once its rewrites are done.
+    The reference indexes are rebuilt (_rebuild_dependents), which also
+    drops what the network knew of its cycles, since a rewrite can close a
+    cycle of antecedents.
     """
     old_node = net.nodes[old_id]
-    new_node = net.nodes[new_id]
-    for dep_id in list(old_node.dependents):
-        dep = net.nodes[dep_id]
-        for j in dep.justifications:
-            if old_id in j.antecedents:
-                j.antecedents = [new_id if a == old_id else a for a in j.antecedents]
-                new_node.dependents.add(dep_id)
-            if old_id in j.outlist:
-                j.outlist = [new_id if o == old_id else o for o in j.outlist]
-                new_node.dependents.add(dep_id)
-        old_node.dependents.discard(dep_id)
+    keep = net.nodes[new_id]
+    if new_id in old_node.dependents:
+        keep.justifications = _justifications_read_as_one(keep, old_node)
+    for dep_id in sorted(old_node.dependents - {new_id}):
+        for j in net.nodes[dep_id].justifications:
+            j.antecedents = _renamed(j.antecedents, old_id, new_id)
+            j.outlist = _renamed(j.outlist, old_id, new_id)
+    net._rebuild_dependents()
+
+
+def _renamed(ids: list[str], old_id: str, new_id: str) -> list[str]:
+    """ids with old_id read as new_id, each id once, in order."""
+    out: list[str] = []
+    for i in ids:
+        i = new_id if i == old_id else i
+        if i not in out:
+            out.append(i)
+    return out
+
+
+def _justifications_read_as_one(keep, old_node) -> list[Justification]:
+    """keep's justifications once old_node is read as keep (see
+    _rewrite_dependents). An empty list means keep holds outright, a
+    premise, as old_node was; ValueError when nothing would be left."""
+    names = {keep.id, old_node.id}
+    result: list[Justification] = []
+    for j in keep.justifications:
+        if old_node.id in j.outlist:
+            continue
+        if old_node.id not in j.antecedents:
+            result.append(j)
+            continue
+        rest = [a for a in j.antecedents if a != old_node.id]
+        if not old_node.justifications:
+            if not rest and not j.outlist:
+                return []
+            result.append(Justification(type=j.type, antecedents=rest,
+                                        outlist=list(j.outlist), label=j.label))
+            continue
+        for d in old_node.justifications:
+            if names.intersection(d.antecedents) or names.intersection(d.outlist):
+                continue
+            result.append(Justification(
+                type=j.type,
+                antecedents=rest + [a for a in d.antecedents if a not in rest],
+                outlist=list(j.outlist) + [o for o in d.outlist if o not in j.outlist],
+                label=j.label))
+    if not result:
+        raise ValueError(
+            f"{keep.id} rests on {old_node.id} only in a way that names "
+            f"{keep.id} itself once {old_node.id} is read as {keep.id}")
+    return result
 
 
 def list_clusters(
@@ -5883,11 +6047,18 @@ def deduplicate(
 
             if auto:
                 for nid in members:
-                    if nid != keep:
+                    if nid == keep:
+                        continue
+                    try:
                         _rewrite_dependents(net, old_id=nid, new_id=keep)
-                        net.retract(nid)
-                        retracted.append(nid)
+                    except ValueError:
+                        # Left IN and not listed as retracted.
+                        continue
+                    net.retract(nid)
+                    retracted.append(nid)
 
+        if retracted:
+            net.recompute_all()
         clusters.sort(key=lambda c: -c["size"])
         return {"clusters": clusters, "retracted": retracted}
 
@@ -5978,9 +6149,15 @@ def apply_dedup_plan(
                     continue
                 if net.nodes[old_id].truth_value == "OUT":
                     continue
-                _rewrite_dependents(net, old_id=old_id, new_id=keep)
+                try:
+                    _rewrite_dependents(net, old_id=old_id, new_id=keep)
+                except ValueError as e:
+                    errors.append(f"not applied: {e}")
+                    continue
                 net.retract(old_id)
                 retracted.append(old_id)
+        if retracted:
+            net.recompute_all()
         return {"applied": len(plan), "retracted": retracted, "errors": errors}
 
 
