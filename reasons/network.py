@@ -83,11 +83,18 @@ class Network:
         reviewed_at: str = "",
         verified_at: str = "",
         retracted_at: str = "",
+        stamp: bool = True,
     ) -> Node:
         """Add a node to the network and propagate.
 
         If no justifications are provided, the node is a premise (IN by default).
         If justifications are provided, truth value is computed from them.
+
+        With stamp (the default), missing link fingerprints are taken from
+        the current text of the linked nodes. A caller that adds several
+        nodes and then changes texts the new links were written against
+        (merge_networks) passes stamp=False and calls stamp_links() once
+        every node and text is in place.
         """
         if id in self.nodes:
             raise ValueError(f"Node '{id}' already exists")
@@ -125,8 +132,9 @@ class Network:
 
         self.nodes[id] = node
 
-        for j in node.justifications:
-            self._stamp_links(j)
+        if stamp:
+            for j in node.justifications:
+                self._stamp_links(j)
 
         # Compute Merkle hashes
         if not node.text_hash:

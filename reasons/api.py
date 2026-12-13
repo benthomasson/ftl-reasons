@@ -4482,7 +4482,9 @@ def merge_networks(
                     break
                 remaining = next_remaining
 
-            restamp = []
+            # Links of added nodes that theirs did not fingerprint are
+            # stamped with the other links of this merge, below.
+            restamp = list(only_theirs)
             # Phase 3: apply conflict resolutions
             for conflict, use_theirs in resolution_decisions:
                 if not use_theirs:
@@ -4583,7 +4585,12 @@ def _without_link_hashes(justifications):
 
 
 def _merge_add_node(net, nid, ndata):
-    """Add a node from theirs data during merge."""
+    """Add a node from theirs data during merge.
+
+    Link fingerprints theirs did not record are left missing here and
+    taken by merge_networks once every added node exists and every text
+    change of the merge is applied, as import_json does after its nodes.
+    """
     justifications = None
     jlist = ndata.get("justifications", [])
     if jlist:
@@ -4609,6 +4616,7 @@ def _merge_add_node(net, nid, ndata):
         metadata=ndata.get("metadata", {}),
         created_at=ndata.get("created_at", ""),
         updated_at=ndata.get("updated_at", ""),
+        stamp=False,
     )
     target_tv = ndata.get("truth_value", "IN")
     if node.truth_value != target_tv:
