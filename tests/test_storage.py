@@ -138,16 +138,62 @@ class TestRoundTrip:
         store.close()
 
     def test_save_overwrites(self, db_path):
-        """Saving twice replaces the previous state."""
+        """Saving twice replaces the previous state: a node gone from the
+        network is gone from the store, and a changed text is the new one
+        (a save that appended would keep b and the old text)."""
         net = Network()
         net.add_node("a", "Premise A")
+        net.add_node("b", "Premise B")
 
         store = Storage(db_path)
         store.save(net)
 
-        net.add_node("b", "Premise B")
+        del net.nodes["b"]
+        net.nodes["a"].text = "Premise A, revised"
+        net.add_node("c", "Premise C")
         store.save(net)
 
         loaded = store.load()
-        assert set(loaded.nodes.keys()) == {"a", "b"}
+        assert set(loaded.nodes.keys()) == {"a", "c"}
+        assert loaded.nodes["a"].text == "Premise A, revised"
         store.close()
+
+
+class TestRetractionMarkOnANodeStoredIn:
+    """An earlier version kept the retraction mark when a retracted node was
+    given a justification or made a premise, and showed the node IN. Such a
+    node is read as not retracted, keeps its value, and follows its
+    justifications from then on."""
+
+    def test_marked_node_stored_in_is_read_as_not_retracted(self, db_path):
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.add_node("e", "E", justifications=[Justification(type="SL", antecedents=["d"])])
+        net.nodes["d"].metadata["_retracted"] = True  # as the earlier version left it
+        net.nodes["d"].retracted_at = "2026-01-01T00:00:00+00:00"
+        store = Storage(db_path)
+        store.save(net)
+        store.close()
+        store = Storage(db_path)
+        loaded = store.load()
+        store.close()
+        assert "_retracted" not in loaded.nodes["d"].metadata
+        assert loaded.nodes["d"].truth_value == "IN"
+        assert loaded.recompute_all() == []
+        loaded.retract("p")
+        assert (loaded.nodes["d"].truth_value, loaded.nodes["e"].truth_value) == ("OUT", "OUT")
+
+    def test_marked_node_stored_out_stays_retracted(self, db_path):
+        net = Network()
+        net.add_node("p", "P")
+        net.add_node("d", "D", justifications=[Justification(type="SL", antecedents=["p"])])
+        net.retract("d")
+        store = Storage(db_path)
+        store.save(net)
+        store.close()
+        store = Storage(db_path)
+        loaded = store.load()
+        store.close()
+        assert loaded.nodes["d"].metadata.get("_retracted") is True
+        assert loaded.nodes["d"].truth_value == "OUT"

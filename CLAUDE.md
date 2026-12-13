@@ -16,6 +16,7 @@ Reasons — a belief tracking system based on Doyle's 1979 Truth Maintenance Sys
 - **Backtracking**: When a nogood is detected, traces backward to find the responsible premise using entrenchment scoring
 - **Challenge/Defend**: Dialectical argumentation — challenge a belief, defend against challenges
 - **Multiple justifications**: A node is IN if ANY justification is valid
+- **Well-founded support**: A node is IN only through a chain of valid justifications down to premises; a cycle never holds itself IN (in both stores; a store written by an earlier version needs one `reasons propagate`)
 - **Summary nodes**: Abstract over groups of nodes in compact output
 
 ## Project Structure
@@ -57,7 +58,7 @@ uv run reasons add NODE "text" --sl a,b          # add with SL justification
 uv run reasons add NODE "text" --unless y        # non-monotonic (outlist)
 uv run reasons add NODE "text"                   # add as premise
 uv run reasons retract NODE                      # mark OUT + cascade
-uv run reasons assert NODE                       # mark IN + cascade
+uv run reasons assert NODE                       # end retraction + cascade
 uv run reasons status                            # show all nodes
 uv run reasons show NODE                         # node details
 uv run reasons explain NODE                      # trace why IN or OUT
@@ -86,7 +87,7 @@ uv run reasons log                               # propagation history
 uv run --extra test pytest tests/ -v
 ```
 
-211 tests covering all features.
+2,525 tests covering all features.
 
 ## Design Decisions
 

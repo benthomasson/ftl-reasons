@@ -8,7 +8,7 @@ A **node** is a belief with a truth value: IN (believed) or OUT (retracted). Nod
 
 A **justification** is a reason for believing a node. Type SL (Support List) means the node is IN when all its antecedents are IN. A node can have multiple justifications — it's IN if *any* of them are valid.
 
-When a node goes OUT, all dependents whose justifications become invalid go OUT too — this is the **retraction cascade**. When a retracted node comes back IN, dependents are automatically recomputed — **restoration without rederivation**.
+When a node goes OUT, all dependents whose justifications become invalid go OUT too — this is the **retraction cascade**. When a retracted node comes back IN, dependents are automatically recomputed — **restoration without rederivation**. Support is **well-founded**, in the SQLite store and in PostgreSQL alike: a node is IN only through a chain of valid justifications that ends in premises, so a cycle of justifications never holds itself IN; retracting the premise a cycle rests on takes the whole cycle OUT. A store written by an earlier version is not relabelled when it is read: run `reasons propagate` once on it.
 
 A **nogood** records a contradiction: a set of nodes that cannot all be IN simultaneously. When a nogood is detected, the system uses **dependency-directed backtracking** to trace backward through the justification graph and retract the responsible *premise* with minimal disruption — not an arbitrary node.
 
@@ -166,7 +166,7 @@ reasons list --challenged
 | `reasons add ID "text" --sl a --unless y` | Add with outlist (must be OUT for justification to hold) |
 | `reasons add ID "text" --cp a,b` | Add with CP justification (assumptions must be consistent) |
 | `reasons retract ID` | Mark OUT + cascade to dependents |
-| `reasons assert ID` | Mark IN + cascade restoration |
+| `reasons assert ID` | End a retraction + cascade restoration (a derived node follows its justifications) |
 | `reasons status` | Show all nodes with truth values |
 | `reasons show ID` | Show node details, justifications, dependents |
 | `reasons explain ID` | Trace why a node is IN or OUT |
@@ -236,7 +236,7 @@ the network's own justifications and nogoods.
 uv run --extra test pytest tests/ -v
 ```
 
-2,149 tests covering propagation, retraction cascades, restoration, multiple justifications, diamond dependencies, nogoods, dependency-directed backtracking, non-monotonic justifications (outlist), dialectical argumentation (challenge/defend), explain traces, SQLite round-trips, beliefs.md import, export-markdown, check-stale, check-quotes, hash-sources, compact, search, and list.
+2,525 tests covering propagation, retraction cascades, restoration, multiple justifications, diamond dependencies, nogoods, dependency-directed backtracking, non-monotonic justifications (outlist), dialectical argumentation (challenge/defend), explain traces, SQLite round-trips, beliefs.md import, export-markdown, check-stale, check-quotes, hash-sources, compact, search, and list.
 
 ## References
 
