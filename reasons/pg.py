@@ -2613,7 +2613,8 @@ class PgApi:
         """Import a network from parsed JSON export data.
 
         Uses topological sort to add nodes in dependency order,
-        then propagates truth values and applies overrides.
+        then propagates truth values and applies overrides. A node the
+        domain already holds is skipped and keeps its value and retraction.
         """
         # The metadata a node is added with, as the SQLite import: the
         # retraction mark inside it only where the export records a
@@ -2643,6 +2644,10 @@ class PgApi:
                 "SELECT id FROM rms_nodes WHERE domain_id = %s", (pid,),
             )
             added = {r[0] for r in cur.fetchall()}
+            # The nodes this import adds; a node the domain already holds is
+            # skipped, and the export's value and retraction are not restored
+            # on it, as the SQLite import leaves it.
+            imported = set()
 
             all_node_ids = set(remaining.keys())
             max_passes = len(remaining) + 1
@@ -2675,6 +2680,7 @@ class PgApi:
                         )
                         self._restore_retraction(cur, nid, ndata)
                         added.add(nid)
+                        imported.add(nid)
                         nodes_imported += 1
                     else:
                         next_remaining[nid] = ndata
@@ -2697,6 +2703,7 @@ class PgApi:
                         )
                         self._restore_retraction(cur, nid, ndata)
                         added.add(nid)
+                        imported.add(nid)
                         nodes_imported += 1
                     break
                 remaining = next_remaining
@@ -2705,7 +2712,8 @@ class PgApi:
             from .api import _restore_exported_labelling
             net = self._network(cur)
             net.nodes.values()  # one read of the domain instead of one per node
-            _restore_exported_labelling(net, data.get("nodes", {}))
+            _restore_exported_labelling(
+                net, {nid: d for nid, d in data.get("nodes", {}).items() if nid in imported})
             net.write()
 
         self.conn.commit()
