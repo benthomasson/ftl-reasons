@@ -2207,16 +2207,18 @@ def _exported_retraction(ndata: dict) -> bool:
     """Whether an exported node records a retraction.
 
     Export records the retraction mark as "retracted" with the retraction
-    time; an export written before the mark was exported has the time
-    alone, which is read instead. A premise exported OUT can only be
-    retracted. A derived node exported OUT without a retraction is OUT by
-    its justifications."""
+    time. An export written before 2026-04-18 kept the mark inside the
+    metadata ("_retracted"); one written after that and before the mark was
+    exported has the time alone. Both are read instead. A premise exported
+    OUT can only be retracted. A derived node exported OUT without a
+    retraction is OUT by its justifications."""
     if ndata.get("truth_value") != "OUT":
         return False
     if "retracted" in ndata:
         recorded = bool(ndata["retracted"])
     else:
-        recorded = bool(ndata.get("retracted_at"))
+        recorded = bool(ndata.get("metadata", {}).get("_retracted")
+                        or ndata.get("retracted_at"))
     return recorded or not ndata.get("justifications")
 
 
@@ -4475,12 +4477,16 @@ def merge_networks(
                     val = ndata.get(field, "")
                     if val:
                         setattr(existing, field, val)
-                # The export carries no private keys; ours are kept, except
-                # the retraction mark, which follows theirs.
+                # Their private keys are not taken (an export written before
+                # 2026-04-18 carries the retraction mark among them); ours
+                # are kept, except the retraction mark, which follows the
+                # retraction their export records.
                 was_retracted = bool(existing.metadata.get("_retracted"))
                 private = {k: v for k, v in existing.metadata.items()
                            if k.startswith("_") and k != "_retracted"}
-                existing.metadata = {**ndata.get("metadata", {}), **private}
+                public = {k: v for k, v in ndata.get("metadata", {}).items()
+                          if not k.startswith("_")}
+                existing.metadata = {**public, **private}
                 if _exported_retraction(ndata):
                     existing.retracted_at = ndata.get("retracted_at") or (
                         existing.retracted_at if was_retracted else "")
