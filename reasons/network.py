@@ -507,7 +507,28 @@ class Network:
         return {"old_id": old_id, "new_id": new_id, "changed": changed}
 
     def add_justification(self, node_id: str, justification: "Justification") -> dict:
-        """Add a justification to an existing node and propagate."""
+        """Add a justification to an existing node and propagate.
+
+        The node is registered as a dependent of every antecedent and
+        outlist node already in the network; the justification is appended,
+        its missing link fingerprints are taken from the current text of
+        those nodes, and its content_hash is computed if empty. Access tags
+        are inherited from the antecedents and pushed to dependents. The
+        node's truth value is recomputed and, if it changed, propagated.
+
+        Args:
+            node_id: id of the node to justify
+            justification: the justification to append (mutated in place:
+                link_hashes and content_hash are filled)
+
+        Raises KeyError if node_id is not in the network.
+
+        Returns: {"node_id": str, "old_truth_value": str,
+                  "new_truth_value": str, "changed": list[str]} where
+            changed is empty when the truth value did not change, else
+            node_id followed by the dependents whose truth value
+            propagation changed.
+        """
         if node_id not in self.nodes:
             raise KeyError(f"Node '{node_id}' not found")
 
