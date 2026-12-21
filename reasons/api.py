@@ -3589,8 +3589,11 @@ def similar(
     }
 
 
-def _fts_query(conn, terms: list[str], limit: int = 200) -> list[str]:
-    fts_query = " ".join(f'"{t}"' for t in terms)
+def _fts_query(conn, terms: list[str], use_or: bool = False, limit: int = 200) -> list[str]:
+    if use_or:
+        fts_query = " OR ".join(f'"{t}"' for t in terms)
+    else:
+        fts_query = " ".join(f'"{t}"' for t in terms)
     cursor = conn.execute(
         "SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY rank LIMIT ?",
         (fts_query, limit),
@@ -3620,7 +3623,7 @@ _STOP_WORDS = frozenset({
 
 
 def _fts_search(query: str, db_path: str) -> list[str]:
-    """Search using FTS5 full-text index with porter stemming and progressive relaxation."""
+    """Search using FTS5 full-text index with OR+BM25 ranking and AND fallback."""
     try:
         conn = sqlite3.connect(db_path)
         try:
@@ -3633,18 +3636,17 @@ def _fts_search(query: str, db_path: str) -> list[str]:
             if not terms:
                 return []
 
-            results = _fts_query(conn, terms)
+            results = _fts_query(conn, terms, use_or=True)
 
             _MAX_RELAXATION_QUERIES = 50
             if not results and len(terms) > 2:
-                min_terms = max(1, len(terms) // 2)
                 budget = _MAX_RELAXATION_QUERIES
-                for n in range(len(terms) - 1, min_terms - 1, -1):
+                for n in range(len(terms) - 1, 0, -1):
                     for combo in combinations(terms, n):
                         budget -= 1
                         if budget < 0:
                             return results
-                        results = _fts_query(conn, list(combo))
+                        results = _fts_query(conn, list(combo), use_or=True)
                         if results:
                             return results
 
