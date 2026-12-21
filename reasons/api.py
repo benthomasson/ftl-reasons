@@ -3589,8 +3589,11 @@ def similar(
     }
 
 
-def _fts_query(conn, terms: list[str], limit: int = 200) -> list[str]:
-    fts_query = " ".join(f'"{t}"' for t in terms)
+def _fts_query(conn, terms: list[str], use_or: bool = False, limit: int = 200) -> list[str]:
+    if use_or:
+        fts_query = " OR ".join(f'"{t}"' for t in terms)
+    else:
+        fts_query = " ".join(f'"{t}"' for t in terms)
     cursor = conn.execute(
         "SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY rank LIMIT ?",
         (fts_query, limit),
