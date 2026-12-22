@@ -56,3 +56,18 @@ class Nogood:
     nodes: list[str] = field(default_factory=list)
     discovered: str = ""
     resolution: str = ""
+
+
+def __getattr__(name: str):
+    """Lazily expose submodules as package attributes (e.g. ``reasons.api``)."""
+    if not name.startswith("_"):
+        import importlib
+        import importlib.util
+
+        try:
+            spec = importlib.util.find_spec(f"{__name__}.{name}")
+        except (ImportError, ValueError):
+            spec = None
+        if spec is not None:
+            return importlib.import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
